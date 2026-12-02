@@ -486,59 +486,163 @@ function aiSoftmax(L) {
   return p;
 }
 
-/* ---- 概率级时序稳定层：EMA + 滞回 + 冷却 + 组合投票 ---- */
-let aiEMA = new Float32Array(AI_K);
-let aiStableKey = null, aiCandKey = null, aiCandN = 0, aiCooldown = 0;
-let aiConfidence = 0, comboKey = null, comboN = 0;
-const AI_UPGRADE = { calm: 'bloom', anger: 'battle', sweetness: 'adore', pride: 'triumph' };
+/* ==========================================================================
+   追踪与稳定层 —— 解决「关键点反复横跳 / 一闪一闪」
+   --------------------------------------------------------------------------
+   MediaPipe 每帧 multiHandLandmarks 的顺序由左右手判定决定，会互换；
+   检测丢失/重获时坐标大幅跳变；手数 1↔2 抖动时点数变化 → 闪烁。
+   这里按腕点最近邻匹配维持稳定身份 → 速度自适应平滑（静止强平滑、
+   快速移动跟手）→ 丢失时保留并淡出 → 按腕点 x 排序固定左右顺序。
+   判定与绘制共用同一份平滑数据，从根源消除跳变。
+   ========================================================================== */
+const clonePts = lm => lm.map(p => ({ x: p.x, y: p.y, z: p.z || 0 }));
+let handTracks = [];
+let drawHands = [];
+
+function trackHands(raw) {
+  const list = (raw || []).slice(0, 2);
+  const used = new Set(), pairs = [];
+  for (const lm of list) {
+    let best = -1, bd = Infinity;
+    handTracks.forEach((t, i) => {
+      if (used.has(i)) return;
+      const d = Math.hypot(t.pts[0].x - lm[0].x, t.pts[0].y - lm[0].y);
+      if (d < bd) { bd = d; best = i; }
+    });
+    if (best >= 0 && bd < 0.30) { used.add(best); pairs.push([lm, handTracks[best]]); }
+    else pairs.push([lm, null]);
+  }
+  const next = pairs.map(([lm, t]) => {
+    if (!t) return { pts: clonePts(lm), alpha: .45, miss: 0 };
+    let v = 0;
+    for (let i = 0; i < 21; i++) v += Math.hypot(lm[i].x - t.pts[i].x, lm[i].y - t.pts[i].y);
+    v /= 21;
+    const a = Math.min(.85, .30 + v * 9);            // 慢→强平滑，快→跟手
+    return {
+      pts: t.pts.map((p, i) => ({
+        x: p.x + (lm[i].x - p.x) * a,
+        y: p.y + (lm[i].y - p.y) * a,
+        z: p.z + ((lm[i].z || 0) - p.z) * a
+      })),
+      alpha: Math.min(1, t.alpha + .20), miss: 0
+    };
+  });
+  handTracks.forEach((t, i) => {                      // 未匹配的旧手：保留淡出
+    if (!used.has(i) && next.length < 2) {
+      t.alpha *= .70; t.miss++;
+      if (t.miss <= 6 && t.alpha > .05) next.push(t);
+    }
+  });
+  next.sort((A, B) => A.pts[0].x - B.pts[0].x);       // 固定左右顺序
+  handTracks = next;
+  return {
+    judge: next.filter(t => t.miss === 0).map(t => t.pts),
+    draw:  next.filter(t => t.alpha > .05).map(t => ({ pts: t.pts, alpha: t.alpha }))
+  };
+}
+
+/* ---- 时序稳定：逐手 EMA（双手绝不平均） + 组合评分 + 硬通路 + 滞回 ---- */
+let aiEMA = [new Float32Array(AI_K), new Float32Array(AI_K)];
+let aiStableKey = null, aiCandKey = null, aiCandN = 0, aiCooldown = 0, aiConfidence = 0;
+const comboKeys = ['twinheart', 'pray', 'refuse', 'battle'];
+let comboScore = { twinheart: 0, pray: 0, refuse: 0, battle: 0 };
+let comboActive = null;
+const AI_UPGRADE = { calm: 'bloom', sweetness: 'adore', pride: 'triumph' };
+
+/* 组合判定用「命中累积 + 衰减 + 滞回」，单帧检测抖动不会让情绪闪断 */
+function comboDecide(hands) {
+  comboKeys.forEach(k => { comboScore[k] *= .90; });
+  let hit = null;
+  if (hands.length >= 2) {
+    const [a, b] = hands;                             // 已按腕点排序：左 / 右
+    if (isHandHeart(a, b)) hit = 'twinheart';
+    else if (isPraying(a, b)) hit = 'pray';
+    else if (isCrossingArms(a, b)) hit = 'refuse';
+    else if (isFist(a) && isFist(b)) hit = 'battle';  // 双拳对峙由几何直接给出
+  } else if (comboActive === 'pray' && isPrayHalf(hands[0])) {
+    hit = 'pray';                                     // 两掌贴合偶发丢失一只手时维持
+  }
+  if (hit) {
+    if (comboActive && hit !== comboActive) comboScore[comboActive] *= .55;  // 快速让位
+    comboScore[hit] = Math.min(1.6, comboScore[hit] + .45);
+  }
+  if (comboActive && comboScore[comboActive] < .45) comboActive = null;
+  if (!comboActive) {
+    let best = null, bv = .95;
+    comboKeys.forEach(k => { if (comboScore[k] > bv) { bv = comboScore[k]; best = k; } });
+    if (best) comboActive = best;
+  }
+  return comboActive;
+}
 
 function aiUpdate(hands) {
   if (!hands || !hands.length) {
-    for (let i = 0; i < AI_K; i++) aiEMA[i] *= .82;
-    aiCandN = 0; comboN = 0; aiConfidence *= .82;
+    for (let s = 0; s < 2; s++) for (let i = 0; i < AI_K; i++) aiEMA[s][i] *= .84;
+    comboKeys.forEach(k => { comboScore[k] *= .80; });
+    if (comboActive && comboScore[comboActive] < .45) comboActive = null;
+    aiCandN = 0; aiConfidence *= .84;
     if (aiCooldown > 0) aiCooldown--;
     return null;
   }
-  // ① 双手组合（几何关系，独立于单手分类）
-  let ck = null;
-  if (hands.length >= 2) {
-    if (isHandHeart(hands[0], hands[1])) ck = 'twinheart';
-    else if (isPraying(hands[0], hands[1])) ck = 'pray';
-    else if (isCrossingArms(hands[0], hands[1])) ck = 'refuse';
-  }
-  if (ck) { comboN = (ck === comboKey) ? comboN + 1 : 1; comboKey = ck; }
-  else { comboN = 0; comboKey = null; }
-  const comboStable = comboN >= 3 ? comboKey : null;
+  // ① 双手组合（几何硬判定，独立于单手分类）
+  const combo = comboDecide(hands);
 
-  // ② 单手 AI 概率（双手时取两手平均，更抗单手抖动）
-  const L = aiFrameLogits(hands[0]);
-  if (hands.length >= 2) {
-    const L2 = aiFrameLogits(hands[1]);
-    for (let i = 0; i < AI_K; i++) L[i] = (L[i] + L2[i]) / 2;
+  // ② 逐手独立 AI：两只手各跑一套 EMA，绝不取平均（旧版平均会互相稀释）
+  const n = Math.min(hands.length, 2);
+  const perHand = [];
+  for (let s = 0; s < n; s++) {
+    const p = aiSoftmax(aiFrameLogits(hands[s]));
+    for (let i = 0; i < AI_K; i++) aiEMA[s][i] = aiEMA[s][i] * .62 + p[i] * .38;
+    let top = 0, tv = -1;
+    for (let i = 0; i < AI_K; i++) if (aiEMA[s][i] > tv) { tv = aiEMA[s][i]; top = i; }
+    perHand.push({ key: AI_CLASSES[top], conf: tv });
   }
-  const p = aiSoftmax(L);
-  for (let i = 0; i < AI_K; i++) aiEMA[i] = aiEMA[i] * .68 + p[i] * .32;
+  const main = perHand.reduce((A, B) => B.conf > A.conf ? B : A);
+  aiConfidence = main.conf;
 
-  // ③ 滞回切换：需连续 3 帧高置信且明显优于当前类，切换后冷却 12 帧
-  let top = 0, tv = -1;
-  for (let i = 0; i < AI_K; i++) if (aiEMA[i] > tv) { tv = aiEMA[i]; top = i; }
-  aiConfidence = tv;
-  const key = AI_CLASSES[top];
+  // ③ 拳头硬通路：几何命中即直接给 anger，绕开 AI 概率阈值与冷却
+  const override = (hands.length === 1 && isFist(hands[0])) ? 'anger' : null;
+
+  // ④ 滞回切换（门槛更低、响应更快：连续 2 帧、冷却 6 帧）
+  const key = override || main.key;
   const curIdx = aiStableKey ? AI_CLASSES.indexOf(aiStableKey) : -1;
-  const marginOK = curIdx < 0 ? true : (tv - aiEMA[curIdx] > .16);
+  const curVal = curIdx < 0 ? 0 : Math.max(aiEMA[0][curIdx], n > 1 ? aiEMA[1][curIdx] : 0);
+  const marginOK = curIdx < 0 || (main.conf - curVal > .10);
   if (aiCooldown > 0) aiCooldown--;
-  if (key !== aiStableKey && tv > .60 && marginOK) {
+  if (override) {
+    if (aiStableKey !== 'anger') { aiStableKey = 'anger'; aiCooldown = 4; }
+    aiCandN = 0; aiCandKey = null;
+  } else if (key !== aiStableKey && main.conf > .52 && marginOK) {
     aiCandN = (key === aiCandKey) ? aiCandN + 1 : 1;
     aiCandKey = key;
-    if (aiCandN >= 3 && aiCooldown === 0) { aiStableKey = key; aiCooldown = 12; aiCandN = 0; }
+    if (aiCandN >= 2 && aiCooldown === 0) { aiStableKey = key; aiCooldown = 6; aiCandN = 0; }
   } else { aiCandN = 0; aiCandKey = null; }
 
-  // ④ 双手同款升级（仅在无几何组合时）
-  const upgrade = (!comboStable && hands.length >= 2 && aiStableKey) ? (AI_UPGRADE[aiStableKey] || null) : null;
-  return comboStable || upgrade || (tv > .28 ? aiStableKey : null);
+  // ⑤ 组合优先 → 双手同款升级 → 主情绪
+  if (combo) return combo;
+  const bothSame = n === 2 && perHand[0].key === perHand[1].key && aiStableKey === perHand[0].key;
+  const upgrade = bothSame ? (AI_UPGRADE[aiStableKey] || null) : null;
+  if (upgrade) return upgrade;
+  return override || aiStableKey || (main.conf > .30 ? main.key : null);
 }
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/* 严格握拳判定：不依赖 thumbExt。
+   旧规则用「四指未伸展 且 拇指未伸展」判拳头，但真实握拳时拇指横扣
+   常被算成 thumbExt=true，条件落空 → 拳头直接返回 null → 愤怒出不来。
+   这里改用「指尖比第二关节更靠近腕」+ 拇指内收 + 四指尖聚拢。 */
+function isFist(lm) {
+  const palm = Math.max(dist(lm[0], lm[9]), 1e-5);
+  const curled = [[8,6],[12,10],[16,14],[20,18]]
+    .filter(([t, p]) => dist(lm[t], lm[0]) < dist(lm[p], lm[0]) * 1.08).length;
+  const thumbIn = dist(lm[4], lm[0]) < dist(lm[2], lm[0]) * 1.30;
+  const tips = [8, 12, 16, 20];
+  const cx = tips.reduce((s, i) => s + lm[i].x, 0) / 4;
+  const cy = tips.reduce((s, i) => s + lm[i].y, 0) / 4;
+  const spread = Math.max(...tips.map(i => dist(lm[i], { x: cx, y: cy }))) / palm;
+  return curled >= 3 && thumbIn && spread < 0.68;
+}
 
 function ruleGesture(lm) {   // 原几何判定器：现作为 AI 的软先验
   const wrist = lm[0], palm = Math.max(dist(lm[0], lm[9]), 1e-5);
@@ -568,7 +672,7 @@ function ruleGesture(lm) {   // 原几何判定器：现作为 AI 的软先验
     if (lm[4].y < lm[0].y - 0.08) return 'pride';
     if (lm[4].y > lm[0].y + 0.08) return 'loss';
   }
-  if (n === 0 && !thumbExt) return 'anger';                          // 拳头
+  if (isFist(lm)) return 'anger';                                    // 拳头（严格几何，拇指姿态不再干扰）
   if (!idx && mid && !ring && !pinky) return 'contempt';             // 竖中指 → 鄙夷
   if (idx && mid && !ring && !pinky)                                 // 食指+中指
     return gapIM < 0.28 ? 'hope' : 'joy';                            // 并拢交叉=期盼 / 分开=胜利
@@ -585,38 +689,65 @@ function ruleGesture(lm) {   // 原几何判定器：现作为 AI 的软先验
   return null;
 }
 
-/* 双手比心（照片款）：双手左右分开，食指在上方相触、拇指在下方相接围成一颗大心，
-   每只手食指与拇指弯成半心（非捏合），心尖朝下。 */
+/* 双手比心（照片款）：左右手已由 trackHands 固定为 a=左、b=右，
+   食指在上方相触、拇指在下方相接围成一颗大心，心尖朝下。 */
 function isHandHeart(a, b) {
-  const palmA = Math.max(dist(a[0], a[9]), 1e-5);
-  const palmB = Math.max(dist(b[0], b[9]), 1e-5);
-  const palm = (palmA + palmB) / 2;
-  // ① 食指指尖在上方两两相触、拇指指尖在下方两两相接（心形的两条闭合边）
-  const idxTip = dist(a[8], b[8]);
-  const thumbTip = dist(a[4], b[4]);
-  if (idxTip > palm * 2.0 || thumbTip > palm * 2.0) return false;
-  // ② 心尖朝下：拇指接触点须低于食指接触点
+  const palm = (dist(a[0], a[9]) + dist(b[0], b[9])) / 2 || 1e-5;
+  // ① 两食指尖、两拇指尖必须真正「相触」（旧版放宽到 2.3 倍掌长，
+  //    导致合十、双手张开都被误判成比心）
+  if (dist(a[8], b[8]) > palm * 0.60) return false;
+  if (dist(a[4], b[4]) > palm * 0.85) return false;
+  // ② 心尖朝下：拇指接触点须明显低于食指接触点
   const idxY = (a[8].y + b[8].y) / 2, thumbY = (a[4].y + b[4].y) / 2;
-  if (thumbY < idxY + palm * .05) return false;
-  // ③ 左右分布：两只手掌中心明显分列两侧（排除单手/上下叠放）
+  if (thumbY < idxY + palm * .08) return false;
+  // ③ 两掌明显左右分开（关键：与「合十」互斥，合十两掌并拢于中线）
   const cxA = (a[0].x + a[9].x) / 2, cxB = (b[0].x + b[9].x) / 2;
-  if (Math.abs(cxA - cxB) < palm * .45) return false;
-  // ④ 每只手食指与拇指张开成半心（非捏合成圈、非握拳）
+  if (cxB - cxA < palm * 0.85) return false;
+  // ④ 每只手食指与拇指弯成半心：不能捏合成圈，也不能是完全伸直张开的手
   for (const h of [a, b]) {
     const p = Math.max(dist(h[0], h[9]), 1e-5);
-    if (dist(h[8], h[4]) < p * 0.35) return false;   // 食指与拇指不能捏合（排除 OK/单手比心）
+    const d = dist(h[8], h[4]) / p;
+    if (d < 0.35 || d > 1.05) return false;
   }
   return true;
 }
 
-/* 双手合十（🙏）：两掌并拢贴合、指尖朝上（与比心互斥：比心要求左右分开） */
+/* 双手合十（🙏）：只有「正面、两掌贴合、指尖朝上」这一个有效角度。
+   判定基于双手镜像对称 + 五对指尖两两相贴，不依赖单手朝向；
+   左右手已由 trackHands 按腕点排序固定，几何计算不再逐帧跳变。 */
 function isPraying(a, b) {
   const palm = (dist(a[0], a[9]) + dist(b[0], b[9])) / 2 || 1e-5;
-  const cxA = (a[0].x + a[9].x) / 2, cxB = (b[0].x + b[9].x) / 2;
-  if (Math.abs(cxA - cxB) > palm * 1.6) return false;                 // 两掌并拢
-  if (Math.abs((a[0].y + a[9].y) / 2 - (b[0].y + b[9].y) / 2) > palm * 1.5) return false; // 高度相近
-  if (dist(a[8], b[8]) > palm * 0.9) return false;                    // 两食指尖相贴（合十特征，区别于交叉）
-  if (a[8].y > a[0].y - palm * .2 || b[8].y > b[0].y - palm * .2) return false; // 指尖朝上
+  const cA = { x: (a[0].x + a[9].x) / 2, y: (a[0].y + a[9].y) / 2 };
+  const cB = { x: (b[0].x + b[9].x) / 2, y: (b[0].y + b[9].y) / 2 };
+  if (Math.abs(cA.x - cB.x) > palm * 1.30) return false;      // 两掌并拢于中线
+  if (Math.abs(cA.y - cB.y) > palm * 0.90) return false;      // 掌高相近
+  for (const h of [a, b]) {                                   // 指尖朝上（唯一正面角度）
+    const p = Math.max(dist(h[0], h[9]), 1e-5);
+    const tipY = (h[8].y + h[12].y + h[16].y + h[20].y) / 4;
+    if (tipY > h[0].y - p * 0.50) return false;
+  }
+  const wristGap = Math.hypot(a[0].x - b[0].x, a[0].y - b[0].y);
+  const lim = Math.max(palm * 1.15, wristGap * 1.0);
+  const pairs = [[4,4],[8,8],[12,12],[16,16],[20,20]];
+  let near = 0;
+  for (const [i, j] of pairs) if (dist(a[i], b[j]) < lim) near++;
+  if (near < 4) return false;                                 // 五对指尖两两相贴
+  if (b[0].x - a[0].x < palm * 0.15) return false;           // 两腕分开在下方
+  return true;
+}
+
+/* 合十半轮廓兜底：两掌紧贴时 MediaPipe 偶尔只返回一只手。
+   仅在已锁定 pray 之后用于「维持」，不会凭空把单手判成合十，避免误触发。 */
+function isPrayHalf(lm) {
+  const palm = Math.max(dist(lm[0], lm[9]), 1e-5);
+  const tips = [8, 12, 16, 20];
+  for (const t of tips)
+    if (dist(lm[t], lm[0]) < dist(lm[t - 2], lm[0]) * 1.40) return false;  // 四指须伸直
+  const cx = tips.reduce((s, i) => s + lm[i].x, 0) / 4;
+  if (Math.max(...tips.map(i => Math.abs(lm[i].x - cx))) / palm > 0.45) return false;  // 指尖并拢
+  const tipY = tips.reduce((s, i) => s + lm[i].y, 0) / 4;
+  if (tipY > lm[0].y - palm * 0.85) return false;                          // 指尖朝上
+  if (Math.abs(lm[5].x - lm[17].x) / palm > 0.78) return false;             // 掌侧对镜头（正面角度）
   return true;
 }
 
@@ -625,9 +756,9 @@ function isCrossingArms(a, b) {
   const palm = (dist(a[0], a[9]) + dist(b[0], b[9])) / 2 || 1e-5;
   const cA = { x: (a[0].x + a[9].x) / 2, y: (a[0].y + a[9].y) / 2 };
   const cB = { x: (b[0].x + b[9].x) / 2, y: (b[0].y + b[9].y) / 2 };
-  if (dist(cA, cB) > palm * 1.35) return false;                       // 两掌交叠
-  if ((a[0].x - cB.x) * (b[0].x - cA.x) >= 0) return false;           // 两手腕须交错分列对方掌心两侧
-  if (dist(a[12], a[0]) < palm * 1.05 || dist(b[12], b[0]) < palm * 1.05) return false; // 手掌张开
+  if (dist(cA, cB) > palm * 1.55) return false;                  // 两掌交叠
+  if ((a[0].x - cB.x) * (b[0].x - cA.x) >= 0) return false;      // 两手腕须交错
+  if (dist(a[12], a[0]) < palm * 1.05 || dist(b[12], b[0]) < palm * 1.05) return false;
   return true;
 }
 
@@ -743,7 +874,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
     let hands = new Hands({ locateFile: locateHands });
     hands.setOptions({
       maxNumHands: 2, modelComplexity: 0, // lite 模型：full 模型在部分环境触发 WASM memory access out of bounds 崩溃
-      minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
+      minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
     });
     hands.onResults(onResults);
     // 引擎自愈：send 抛错（如 WASM 崩溃）时重建 hands 实例，最多 3 次
@@ -756,7 +887,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
         hands = new Hands({ locateFile: f => blobCache.get(f) || `./lib/hands/${f}` });
         hands.setOptions({
           maxNumHands: 2, modelComplexity: 0,
-          minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
+          minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
         });
         hands.onResults(onResults);
         await hands.initialize();
@@ -794,15 +925,15 @@ document.getElementById('startBtn').addEventListener('click', async () => {
 });
 
 function onResults(res) {
-  if (res.multiHandLandmarks && res.multiHandLandmarks.length) {
-    multiHands = res.multiHandLandmarks;
-    landmarks = multiHands[0];
+  const tracked = trackHands(res.multiHandLandmarks);
+  multiHands = tracked.judge;        // 判定：平滑后、仅真实检测到的手（左右顺序固定）
+  drawHands  = tracked.draw;         // 绘制：含丢失淡出，点不再瞬间消失
+  landmarks  = multiHands[0] || null;
+  if (multiHands.length) {
     pushVote(evaluateHands() || faceVote());   // 手势优先，无手势时表情可驱动图谱
   } else {
-    multiHands = [];
-    landmarks = null;
-    aiUpdate(null);              // 推进时序状态机：EMA 衰减、冷却递减
-    pushVote(faceVote());        // 无手势时表情独立驱动图谱
+    aiUpdate(null);                // 推进时序状态机：EMA 衰减、冷却递减
+    pushVote(faceVote());          // 无手势时表情独立驱动图谱
     if (!recent.some(Boolean)) {
       confidence = Math.max(0, confidence - 0.05);
       if (confidence < 0.05 && currentKey) {
@@ -1616,7 +1747,8 @@ function renderLoop() {
   });
   octx.globalAlpha = 1;
 
-  multiHands.forEach(lm => {
+  drawHands.forEach(({ pts: lm, alpha }) => {
+    octx.globalAlpha = alpha;                 // 平滑淡入淡出，消除手数抖动闪烁
     octx.lineWidth = 2.5 * DPR;
     octx.strokeStyle = `rgba(${r},${g},${b},.9)`;
     octx.shadowColor = accent; octx.shadowBlur = 10 * DPR;
@@ -1634,6 +1766,7 @@ function renderLoop() {
       octx.fill();
     });
   });
+  octx.globalAlpha = 1;
 
   /* 面部网格：稀疏采样点铺成光尘面容 */
   if (faceLandmarks) {
