@@ -315,6 +315,47 @@ const badge = document.getElementById('badge');
 const badgeText = document.getElementById('badgeText');
 const confBar = document.getElementById('confBar');
 const confLabel = document.getElementById('confLabel');
+
+/* ================= 引擎双源竞速预加载 =================
+   GitHub Pages 在部分网络（尤其国内）极慢，导致引擎永远加载不完。
+   页面打开即同时从 站内 + 国内镜像 两路拉取引擎文件，
+   先到先用（blob 缓存），败者立即中止；之后引擎从内存加载，与网络解耦。 */
+const MP_PKGS = {
+  hands:     { pkg: '@mediapipe/hands',     ver: '0.4.1675469240', dir: 'hands',
+    files: ['hand_landmark_lite.tflite', 'hands.binarypb', 'hands_solution_packed_assets.data',
+            'hands_solution_packed_assets_loader.js', 'hands_solution_simd_wasm_bin.js', 'hands_solution_simd_wasm_bin.wasm'] },
+  face_mesh: { pkg: '@mediapipe/face_mesh', ver: '0.4.1633559619', dir: 'face_mesh',
+    files: ['face_mesh.binarypb', 'face_mesh_solution_packed_assets.data',
+            'face_mesh_solution_packed_assets_loader.js', 'face_mesh_solution_simd_wasm_bin.js', 'face_mesh_solution_simd_wasm_bin.wasm'] }
+};
+const blobCache = new Map();
+let engineReady = null; // 预加载 Promise
+function startEnginePrefetch() {
+  if (engineReady) return engineReady;
+  engineReady = (async () => {
+    const simdOK = (() => { try { return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11])); } catch (e) { return false; } })();
+    await Promise.all(Object.values(MP_PKGS).map(async spec => {
+      await Promise.all(spec.files.map(async f => {
+        const grab = async (u, ctl) => {
+          const r = await fetch(u, { signal: ctl ? ctl.signal : undefined });
+          if (!r.ok) throw new Error(r.status);
+          return URL.createObjectURL(await r.blob());
+        };
+        const localCtl = new AbortController(), mirrorCtl = new AbortController();
+        const localP  = grab(`./lib/${spec.dir}/${f}`, localCtl);
+        const mirrorP = grab(`https://registry.npmmirror.com/${spec.pkg}/${spec.ver}/files/${f}`, mirrorCtl);
+        const raced = Promise.any([localP, mirrorP]).then(url => {
+          // 胜者写入缓存，败者中止下载
+          blobCache.set(f, url);
+          localP  .then(u => { if (u !== url) URL.revokeObjectURL(u); localCtl.abort();  }).catch(() => {});
+          mirrorP .then(u => { if (u !== url) URL.revokeObjectURL(u); mirrorCtl.abort(); }).catch(() => {});
+        });
+        try { await raced; } catch (e) { /* 两路都失败则回退到站内路径，由引擎自行报错 */ }
+      }));
+    }));
+  })();
+  return engineReady;
+}
 const historyEl = document.getElementById('history');
 const faceBadge = document.getElementById('faceBadge');
 const faceLine = document.getElementById('faceLine');
@@ -547,9 +588,10 @@ document.getElementById('startBtn').addEventListener('click', async () => {
   const btn = document.getElementById('startBtn');
   btn.disabled = true; btn.textContent = '加载模型…';
   try {
-    let hands = new Hands({
-      locateFile: f => `./lib/hands/${f}`
-    });
+    await startEnginePrefetch();          // 等双源预加载完成（通常数秒）
+    const locateHands = f => blobCache.get(f) || `./lib/hands/${f}`;
+    const locateFace  = f => blobCache.get(f) || `./lib/face_mesh/${f}`;
+    let hands = new Hands({ locateFile: locateHands });
     hands.setOptions({
       maxNumHands: 2, modelComplexity: 0, // lite 模型：full 模型在部分环境触发 WASM memory access out of bounds 崩溃
       minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
@@ -562,7 +604,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
       handsRebuilding = true; handsRebuilds++;
       try { hands.close(); } catch (e) {}
       try {
-        hands = new Hands({ locateFile: f => `./lib/hands/${f}` });
+        hands = new Hands({ locateFile: f => blobCache.get(f) || `./lib/hands/${f}` });
         hands.setOptions({
           maxNumHands: 2, modelComplexity: 0,
           minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
@@ -575,7 +617,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
     let faceMesh = null;
     try {
       faceMesh = new FaceMesh({
-        locateFile: f => `./lib/face_mesh/${f}`
+        locateFile: f => blobCache.get(f) || `./lib/face_mesh/${f}`
       });
       faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
       faceMesh.onResults(onFaceResults);
@@ -1482,6 +1524,9 @@ function renderLoop() {
 }
 
 requestAnimationFrame(renderLoop);
+
+/* 打开页面即开始后台预加载识别引擎（双源竞速），用户点按钮时通常已就绪 */
+startEnginePrefetch();
 </script>
 </body>
 </html>
