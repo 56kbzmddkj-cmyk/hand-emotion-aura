@@ -547,14 +547,31 @@ document.getElementById('startBtn').addEventListener('click', async () => {
   const btn = document.getElementById('startBtn');
   btn.disabled = true; btn.textContent = '加载模型…';
   try {
-    const hands = new Hands({
+    let hands = new Hands({
       locateFile: f => `./lib/hands/${f}`
     });
     hands.setOptions({
-      maxNumHands: 2, modelComplexity: 1,
+      maxNumHands: 2, modelComplexity: 0, // lite 模型：full 模型在部分环境触发 WASM memory access out of bounds 崩溃
       minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
     });
     hands.onResults(onResults);
+    // 引擎自愈：send 抛错（如 WASM 崩溃）时重建 hands 实例，最多 3 次
+    let handsRebuilds = 0, handsRebuilding = false;
+    async function rebuildHands() {
+      if (handsRebuilding || handsRebuilds >= 3) return;
+      handsRebuilding = true; handsRebuilds++;
+      try { hands.close(); } catch (e) {}
+      try {
+        hands = new Hands({ locateFile: f => `./lib/hands/${f}` });
+        hands.setOptions({
+          maxNumHands: 2, modelComplexity: 0,
+          minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
+        });
+        hands.onResults(onResults);
+        await hands.initialize();
+        handsRebuilding = false;
+      } catch (e) { handsRebuilding = false; }
+    }
     let faceMesh = null;
     try {
       faceMesh = new FaceMesh({
@@ -565,7 +582,8 @@ document.getElementById('startBtn').addEventListener('click', async () => {
     } catch (e) { faceMesh = null; }
     const camera = new Camera(video, {
       onFrame: async () => {
-        await hands.send({ image: video });
+        try { await hands.send({ image: video }); }
+        catch (e) { await rebuildHands(); }
         if (faceMesh) { try { await faceMesh.send({ image: video }); } catch (e) { /* 表情模型失败不影响手部 */ } }
       },
       width: 960, height: 720
