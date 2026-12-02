@@ -4,9 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>手语情绪图谱 · Hand Emotion Aura</title>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js" crossorigin="anonymous"></script>
+<script src="./lib/camera_utils.js" crossorigin="anonymous"></script>
+<script src="./lib/hands/hands.js" crossorigin="anonymous"></script>
+<script src="./lib/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
 <style>
   :root {
     --accent: #0ea5e9;
@@ -548,7 +548,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
   btn.disabled = true; btn.textContent = '加载模型…';
   try {
     const hands = new Hands({
-      locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`
+      locateFile: f => `./lib/hands/${f}`
     });
     hands.setOptions({
       maxNumHands: 2, modelComplexity: 1,
@@ -558,7 +558,7 @@ document.getElementById('startBtn').addEventListener('click', async () => {
     let faceMesh = null;
     try {
       faceMesh = new FaceMesh({
-        locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/${f}`
+        locateFile: f => `./lib/face_mesh/${f}`
       });
       faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
       faceMesh.onResults(onFaceResults);
