@@ -1,0 +1,1469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>手语情绪图谱 · Hand Emotion Aura</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js" crossorigin="anonymous"></script>
+<style>
+  :root {
+    --accent: #0ea5e9;
+    --accent-soft: rgba(14, 165, 233, .12);
+    --ink: #1e293b;
+    --ink-2: #475569;
+    --ink-3: #94a3b8;
+    --bg: #f5f6f8;
+    --card: #ffffff;
+    --line: #e8eaf0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .wrap {
+    height: 100vh; height: 100dvh;
+    max-width: 1680px; margin: 0 auto;
+    padding: 14px 20px 12px;
+    padding: max(14px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+             max(12px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    display: flex; flex-direction: column; justify-content: center; gap: 12px;
+  }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; flex-shrink: 0; }
+  header h1 { font-size: 20px; font-weight: 700; letter-spacing: .5px; }
+  header h1 em { font-style: normal; color: var(--accent); transition: color .8s; }
+  header p { font-size: 12px; color: var(--ink-3); }
+
+  .layout { flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: 1.85fr 1fr 1fr; gap: 14px; align-items: stretch; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+
+  /* 摄像头 */
+  .stage { position: relative; aspect-ratio: 4 / 3; width: 100%; background: #0f172a; align-self: center; }
+  .stage video, .stage canvas.overlay {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; transform: scaleX(-1);
+  }
+  .stage canvas.overlay { pointer-events: none; }
+  .stage .veil {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(15, 23, 42, .55); backdrop-filter: blur(4px); color: #e2e8f0; z-index: 5;
+    transition: opacity .5s; padding: 20px;
+  }
+  .stage .veil.hidden { opacity: 0; pointer-events: none; }
+  .stage .veil .icon { font-size: 40px; }
+  .stage .veil p { font-size: 12px; color: #cbd5e1; max-width: 320px; text-align: center; line-height: 1.7; }
+  .btn {
+    border: none; cursor: pointer; font-size: 13px; font-weight: 600;
+    padding: 10px 26px; border-radius: 999px; color: #fff;
+    background: var(--accent); transition: background .8s, transform .15s;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn:disabled { opacity: .6; cursor: wait; }
+  .badge, .face-badge {
+    position: absolute; top: 12px; z-index: 4;
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 999px;
+    background: rgba(15, 23, 42, .55); backdrop-filter: blur(6px);
+    color: #f1f5f9; font-size: 12px; font-weight: 600;
+  }
+  .badge { left: 12px; }
+  .face-badge { right: 12px; display: none; }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.6s infinite; transition: background .8s; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1);} 50% { opacity: .45; transform: scale(.8);} }
+
+  /* 中栏：图谱 + 情绪 */
+  .center-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .aura-card { padding: 12px 14px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .card-title { font-size: 12px; font-weight: 700; color: var(--ink-2); letter-spacing: 1.5px; margin-bottom: 8px; display: flex; justify-content: space-between; }
+  .card-title span:last-child { font-weight: 400; color: var(--ink-3); letter-spacing: 0; }
+  .aura-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  #aura { aspect-ratio: 1; max-width: 100%; max-height: 100%; width: auto; height: auto; display: block; border-radius: 12px; }
+
+  .emotion-card { padding: 12px 16px; position: relative; display: flex; align-items: center; gap: 14px; }
+  .emotion-card::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 3px;
+    background: linear-gradient(90deg, var(--accent), transparent);
+    transition: background 1s;
+  }
+  .emotion-card .emoji { font-size: 38px; line-height: 1; flex-shrink: 0; filter: drop-shadow(0 3px 8px var(--accent-soft)); }
+  .emotion-card .main { flex: 1; min-width: 0; }
+  .emotion-card .name { font-size: 21px; font-weight: 800; letter-spacing: 3px; color: var(--accent); transition: color .8s; }
+  .emotion-card .gesture { font-size: 11px; color: var(--ink-2); margin-left: 8px; }
+  .emotion-card .desc { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+  .emotion-card .conf { margin-top: 7px; display: flex; align-items: center; gap: 10px; }
+  .conf-track { flex: 1; height: 5px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .conf-bar { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width .4s, background .8s; }
+  .conf-label { font-size: 10px; color: var(--ink-3); white-space: nowrap; }
+  .emotion-card .face-line { font-size: 10px; color: var(--ink-3); margin-top: 4px; }
+
+  /* 右栏：轨迹 + 对照表 */
+  .right-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .history-card { padding: 12px 16px; }
+  #history { display: flex; gap: 4px; height: 30px; }
+  #history .seg { flex: 1; border-radius: 6px; min-width: 6px; display: flex; align-items: center; justify-content: center; font-size: 13px; animation: pop .4s ease; }
+  @keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .history-empty { font-size: 11px; color: var(--ink-3); padding: 6px 0; }
+
+  .legend-card { padding: 12px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; align-content: start; }
+  .legend .item { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--ink-2); white-space: nowrap; }
+  .legend .sw { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+  .legend .combo { grid-column: 1 / -1; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 11.5px; color: var(--ink-2); }
+
+  footer { flex-shrink: 0; font-size: 11px; color: var(--ink-3); text-align: center; line-height: 1.6; }
+
+  /* ===========================================================
+     响应式适配
+     桌面 ≥1200px 横屏：三栏一屏
+     iPad 11" 横屏 1194×834：紧凑三栏一屏
+     iPad 11"/13" 竖屏（834/1024 宽）：两列布局
+     手机 <600px：单列滚动（iPhone 15 / 16 Pro 393×852）
+     =========================================================== */
+  /* iPad 11" 横屏等：紧凑三栏一屏 */
+  @media (min-width: 1024px) and (max-width: 1199px) and (orientation: landscape) {
+    .wrap { padding: 12px 16px 10px; gap: 10px; }
+    .layout { grid-template-columns: 1.7fr 1fr 1fr; gap: 10px; }
+    header h1 { font-size: 18px; }
+    header p { font-size: 11px; }
+    .card { border-radius: 14px; }
+    .legend .item, .legend .combo { font-size: 10.5px; }
+  }
+
+  /* iPad Pro 竖屏两列：11" 834×1194 / 13" 1024×1366，及大屏手机横屏 */
+  @media (min-width: 600px) and (max-width: 1023px),
+         (min-width: 1024px) and (max-width: 1199px) and (orientation: portrait) {
+    body { overflow: auto; -webkit-overflow-scrolling: touch; }
+    .wrap {
+      height: auto; min-height: 100dvh; justify-content: flex-start; gap: 14px;
+      padding: max(16px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+               max(24px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    }
+    .layout {
+      grid-template-columns: 1fr 1fr;
+      grid-template-areas: "stage center" "right right";
+      gap: 14px; align-items: start;
+    }
+    .stage { grid-area: stage; align-self: start; }
+    .center-col { grid-area: center; }
+    .right-col { grid-area: right; display: flex; flex-direction: column; gap: 14px; }
+    .aura-wrap { height: auto; }
+    #aura { width: min(100%, 300px); height: auto; max-height: none; aspect-ratio: 1; }
+    header h1 { font-size: 22px; }
+    .legend { grid-template-columns: 1fr 1fr 1fr; gap: 8px 14px; }
+  }
+
+  /* 手机单列：iPhone 15 / 16 Pro 安全区 + 触摸优化 */
+  @media (max-width: 599px) {
+    body { overflow: auto; -webkit-overflow-scrolling: touch; }
+    .wrap {
+      height: auto; min-height: 100dvh; justify-content: flex-start; gap: 14px;
+      padding: max(16px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+               max(26px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    }
+    header { gap: 6px 10px; }
+    header h1 { font-size: 20px; letter-spacing: .3px; }
+    header p { font-size: 11px; line-height: 1.55; }
+    .layout { grid-template-columns: 1fr; gap: 12px; }
+    .stage { aspect-ratio: 4 / 3; }
+    .card { border-radius: 14px; }
+    .veil { padding: 16px; gap: 10px; }
+    .veil .icon { font-size: 34px; }
+    .veil p { font-size: 11.5px; line-height: 1.6; }
+    .btn { min-height: 46px; padding: 12px 28px; font-size: 14px; }
+    .badge, .face-badge { font-size: 11px; padding: 5px 10px; top: 10px; }
+    .badge { left: 10px; } .face-badge { right: 10px; }
+    .aura-card { padding: 12px; }
+    .aura-wrap { height: auto; }
+    #aura { width: min(80vw, 340px); height: auto; max-height: none; aspect-ratio: 1; }
+    .card-title { font-size: 11.5px; letter-spacing: 1px; }
+    .emotion-card { padding: 12px; gap: 10px; }
+    .emotion-card .emoji { font-size: 32px; }
+    .emotion-card .name { font-size: 19px; letter-spacing: 2px; }
+    .emotion-card .gesture, .emotion-card .desc { font-size: 10.5px; }
+    .history-card, .legend-card { padding: 12px; }
+    .legend { gap: 8px 10px; }
+    .legend .item, .legend .combo { font-size: 11.5px; }
+    #history { height: 34px; }
+    footer { font-size: 10px; line-height: 1.6; }
+  }
+
+  /* 触摸设备：去掉 hover 粘滞态，改用按压缩放反馈 */
+  @media (hover: none) {
+    .btn:hover { transform: none; }
+    .btn:active { transform: scale(.97); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>手语情绪图谱 <em>Aura</em></h1>
+    <p>17 种单手手势 · 7 种双手组合 · 表情识别 · 专属生成艺术 × 立体构成</p>
+  </header>
+
+  <div class="layout">
+    <section class="card stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay" class="overlay"></canvas>
+      <div class="badge" id="badge" style="display:none"><span class="dot"></span><span id="badgeText">识别中…</span></div>
+      <div class="face-badge" id="faceBadge">😐 未检测</div>
+      <div class="veil" id="veil">
+        <div class="icon">🖐️✨</div>
+        <p>请授权摄像头，将手伸入画面<br>试试比心、握拳、点赞、OK、瓦肯礼、双手合十、手指聚拢、双臂交叉、双手合一颗大心……<br>表情也会被识别并融入图谱</p>
+        <button class="btn" id="startBtn">开启摄像头</button>
+        <p id="errMsg" style="color:#fca5a5"></p>
+      </div>
+    </section>
+
+    <div class="center-col">
+      <div class="card aura-card">
+        <div class="card-title"><span>情绪图谱 · AURA ART</span><span id="patternName">待机纹样</span></div>
+        <div class="aura-wrap"><canvas id="aura"></canvas></div>
+      </div>
+      <div class="card emotion-card">
+        <div class="emoji" id="eEmoji">🫱</div>
+        <div class="main">
+          <div><span class="name" id="eName">等待识别</span><span class="gesture" id="eGesture">将手放入摄像头画面</span></div>
+          <div class="desc" id="eDesc">保持手势稳定约 0.5 秒</div>
+          <div class="conf">
+            <div class="conf-track"><div class="conf-bar" id="confBar"></div></div>
+            <div class="conf-label" id="confLabel">置信度 —</div>
+          </div>
+          <div class="face-line" id="faceLine">表情识别：开启摄像头后生效</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="right-col">
+      <div class="card history-card">
+        <div class="card-title"><span>情绪轨迹</span><span>最近 24 次</span></div>
+        <div id="history"><div class="history-empty">识别到情绪后会在这里留下色彩轨迹</div></div>
+      </div>
+      <div class="card legend-card">
+        <div class="card-title"><span>手势对照表</span><span>17 单手 + 7 双手</span></div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    手部关键点由 MediaPipe Hands、面部由 Face Mesh 在本地推理，画面不会上传 · 光线充足、手势完整入镜更稳定 · 无手势时表情也会驱动图谱
+  </footer>
+</div>
+
+<script>
+/* ================= 情绪定义（每种情绪一套专属配色 + 艺术纹样） ================= */
+const EMOTIONS = {
+  calm:      { name: '平静', gesture: '🖐 张开手掌',     emoji: '🌿', desc: '舒展 · 接纳 · 安定', pattern: '水波涟漪', colors: ['#14b8a6', '#0ea5e9', '#34d399'] },
+  joy:       { name: '喜悦', gesture: '✌️ 胜利手势',     emoji: '🌞', desc: '轻快 · 明朗 · 得意', pattern: '日光绽放', colors: ['#f59e0b', '#fbbf24', '#fde047'] },
+  pride:     { name: '自信', gesture: '👍 拇指向上',     emoji: '⚡', desc: '肯定 · 期许 · 力量', pattern: '流星升腾', colors: ['#f97316', '#fb923c', '#fdba74'] },
+  focus:     { name: '专注', gesture: '👆 食指平指',     emoji: '🎯', desc: '锁定 · 洞察 · 锐利', pattern: '猎准星环', colors: ['#6366f1', '#818cf8', '#a5b4fc'] },
+  anger:     { name: '激愤', gesture: '✊ 紧握拳头',     emoji: '🔥', desc: '张力 · 抗争 · 释放', pattern: '雷光迸裂', colors: ['#ef4444', '#f87171', '#fca5a5'] },
+  ease:      { name: '从容', gesture: '👌 OK 手势',      emoji: '🪷', desc: '精准 · 优雅 · 掌控', pattern: '莲华轮转', colors: ['#8b5cf6', '#a78bfa', '#c4b5fd'] },
+  loss:      { name: '低落', gesture: '👎 拇指向下',     emoji: '🌧️', desc: '迟疑 · 沉重 · 回落', pattern: '细雨低语', colors: ['#64748b', '#94a3b8', '#cbd5e1'] },
+  passion:   { name: '热血', gesture: '🤘 摇滚手势',     emoji: '🎸', desc: '张扬 · 燃烧 · 不羁', pattern: '烟火盛夜', colors: ['#ec4899', '#f472b6', '#f9a8d4'] },
+  sweetness: { name: '甜蜜', gesture: '🫰 指尖比心',     emoji: '💗', desc: '亲昵 · 温柔 · 心动', pattern: '心形共振', colors: ['#f43f5e', '#fb7185', '#fda4af'] },
+  hope:      { name: '期盼', gesture: '🤞 交叉手指',     emoji: '🌟', desc: '祈愿 · 等待 · 幸运', pattern: '许愿流星', colors: ['#3b82f6', '#60a5fa', '#93c5fd'] },
+  freedom:   { name: '洒脱', gesture: '🤙 电话手势',     emoji: '🌊', desc: '随性 · 自由 · 漫游', pattern: '海浪层涌', colors: ['#06b6d4', '#22d3ee', '#67e8f9'] },
+  wonder:    { name: '奇妙', gesture: '🖖 瓦肯举手礼',   emoji: '🛸', desc: '科幻 · 分享 · 致意', pattern: '星轨闪烁', colors: ['#7c3aed', '#8b5cf6', '#a78bfa'] },
+  love:      { name: '爱意', gesture: '🤟 爱你手势',     emoji: '💞', desc: '告白 · 守护 · 珍视', pattern: '心语星环', colors: ['#e11d48', '#fb7185', '#fecdd3'] },
+  contempt:  { name: '鄙夷', gesture: '🖕 竖中指',       emoji: '👿', desc: '讥讽 · 不屑 · 挑衅', pattern: '讥诮裂纹', colors: ['#9d174d', '#be185d', '#f472b6'] },
+  insight:   { name: '灵光', gesture: '☝️ 食指上指',     emoji: '💡', desc: '顿悟 · 灵感 · 一闪即至', pattern: '灵光乍现', colors: ['#facc15', '#fde047', '#fef9c3'] },
+  ponder:    { name: '沉思', gesture: '👇 食指下指',     emoji: '🌑', desc: '内省 · 深掘 · 静水流深', pattern: '思绪漩涡', colors: ['#172554', '#1d4ed8', '#60a5fa'] },
+  query:     { name: '诘问', gesture: '🤌 五指聚拢',     emoji: '🤌', desc: '讲究 · 追问 · 意式热忱', pattern: '聚锋问澜', colors: ['#a16207', '#d97706', '#fbbf24'] },
+  bloom:     { name: '盛放', gesture: '🙌🙌 双手张开',   emoji: '🌸', desc: '拥抱 · 欢庆 · 盛大', pattern: '曼陀罗绽放', colors: ['#f59e0b', '#f472b6', '#fbbf24'], combo: true },
+  battle:    { name: '战意', gesture: '✊✊ 双拳对峙',   emoji: '⚔️', desc: '对抗 · 憋劲 · 一触即发', pattern: '对冲战波', colors: ['#b45309', '#d97706', '#f59e0b'], combo: true },
+  adore:     { name: '满溢', gesture: '🫰🫰 双手各比心', emoji: '💖', desc: '爱意翻倍 · 心动爆棚', pattern: '双心环绕', colors: ['#d946ef', '#e879f9', '#f5d0fe'], combo: true },
+  triumph:   { name: '凯旋', gesture: '👍👍 双手点赞',   emoji: '🏆', desc: '胜利 · 加冕 · 意气风发', pattern: '桂冠加冕', colors: ['#4d7c0f', '#65a30d', '#a3e635'], combo: true },
+  twinheart: { name: '同心', gesture: '🫱🫲 双手合大心', emoji: '💕', desc: '合契 · 相守 · 两心合一', pattern: '双瓣同心', colors: ['#e11d48', '#f43f5e', '#fda4af'], combo: true },
+  pray:      { name: '虔敬', gesture: '🙏🙏 双手合十',   emoji: '🙏', desc: '祈愿 · 恭谨 · 静默合一', pattern: '圣光升腾', colors: ['#a16207', '#f59e0b', '#fde68a'], combo: true },
+  refuse:    { name: '拒否', gesture: '🙅 双臂交叉',     emoji: '🙅', desc: '界限 · 否定 · 不越雷池', pattern: '禁行叉印', colors: ['#991b1b', '#dc2626', '#f87171'], combo: true },
+};
+const HAND_CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+/* ================= 全局状态 ================= */
+let landmarks = null;
+let multiHands = [];
+let currentKey = null;
+let currentRGB = [125, 211, 252];
+let targetRGB = [125, 211, 252];
+let confidence = 0;
+let recent = [];
+let history = [];
+let particles = [];
+let running = true;
+/* 纹样内部状态 */
+let rainDrops = [], ripples = [], rockets = [], sparks = [], lastRocket = 0;
+
+/* ================= DOM ================= */
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const aura = document.getElementById('aura');
+const actx = aura.getContext('2d');
+const veil = document.getElementById('veil');
+const errMsg = document.getElementById('errMsg');
+const badge = document.getElementById('badge');
+const badgeText = document.getElementById('badgeText');
+const confBar = document.getElementById('confBar');
+const confLabel = document.getElementById('confLabel');
+const historyEl = document.getElementById('history');
+const faceBadge = document.getElementById('faceBadge');
+const faceLine = document.getElementById('faceLine');
+
+/* 手势对照表（双手组合单独成行） */
+const legendEl = document.getElementById('legend');
+Object.entries(EMOTIONS).forEach(([k, e]) => {
+  const div = document.createElement('div');
+  div.className = e.combo ? 'combo' : 'item';
+  div.innerHTML = `<span class="sw" style="background:${e.colors[0]}"></span>${e.gesture} → ${e.name}`;
+  legendEl.appendChild(div);
+});
+
+/* ================= 手势识别 ================= */
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function detectGesture(lm) {
+  const wrist = lm[0], palm = Math.max(dist(lm[0], lm[9]), 1e-5);
+  const tips = [8, 12, 16, 20], pips = [6, 10, 14, 18];
+  const ext = tips.map((t, i) => dist(lm[t], wrist) > dist(lm[pips[i]], wrist) * 1.18);
+  const thumbExt = dist(lm[4], lm[17]) > dist(lm[3], lm[17]) * 1.12;
+  const [idx, mid, ring, pinky] = ext;
+  const n = ext.filter(Boolean).length;
+  const pinch = dist(lm[4], lm[8]) / palm;          // 拇指-食指尖捏合度
+  const gapIM = dist(lm[8], lm[12]) / palm;         // 食指-中指尖间距
+  const gapRP = dist(lm[16], lm[20]) / palm;        // 无名指-小指尖间距
+
+  // 🤌 五指聚拢（意式诘问）：五指尖收束成一束、束点明显高于掌指关节（拳头指尖不高于此）
+  {
+    const tips5 = [4, 8, 12, 16, 20];
+    const cxt = tips5.reduce((s, i) => s + lm[i].x, 0) / 5;
+    const cyt = tips5.reduce((s, i) => s + lm[i].y, 0) / 5;
+    const spread = Math.max(...tips5.map(i => dist(lm[i], { x: cxt, y: cyt })));
+    if (spread < palm * 0.3 && cyt < lm[9].y - palm * 0.3) return 'query';
+  }
+  // OK：捏合成小圆环，其余三指伸展
+  if (pinch < 0.16 && mid && ring && pinky) return 'ease';
+  // 指尖比心：拇指食指交叠留缝，其余三指伸展
+  if (pinch >= 0.16 && pinch < 0.42 && mid && ring && pinky) return 'sweetness';
+  // 拇指单独：上=自信 / 下=低落
+  if (thumbExt && n === 0) {
+    if (lm[4].y < lm[0].y - 0.08) return 'pride';
+    if (lm[4].y > lm[0].y + 0.08) return 'loss';
+  }
+  if (n === 0 && !thumbExt) return 'anger';                          // 拳头
+  if (!idx && mid && !ring && !pinky) return 'contempt';             // 竖中指 → 鄙夷
+  if (idx && mid && !ring && !pinky)                                 // 食指+中指
+    return gapIM < 0.28 ? 'hope' : 'joy';                            // 并拢交叉=期盼 / 分开=胜利
+  if (idx && pinky && !mid && !ring)                                 // 食指+小指
+    return thumbExt ? 'love' : 'passion';                            // 加拇指=爱你 / 纯摇滚
+  if (thumbExt && pinky && !idx && !mid && !ring) return 'freedom';  // 电话手势
+  if (idx && !mid && !ring && !pinky) {                              // 单指指向：按方向分流
+    if (lm[8].y < lm[0].y - palm * 0.7) return 'insight';            // 食指上指 → 灵光
+    if (lm[8].y > lm[0].y + palm * 0.7) return 'ponder';             // 食指下指 → 沉思
+    return 'focus';                                                  // 平指 → 专注
+  }
+  if (n >= 3)                                                        // 四指张开
+    return (gapIM > 0.38 && gapRP > 0.32) ? 'wonder' : 'calm';       // 指间大幅撑开=瓦肯礼
+  return null;
+}
+
+/* 双手比心（照片款）：双手左右分开，食指在上方相触、拇指在下方相接围成一颗大心，
+   每只手食指与拇指弯成半心（非捏合），心尖朝下。 */
+function isHandHeart(a, b) {
+  const palmA = Math.max(dist(a[0], a[9]), 1e-5);
+  const palmB = Math.max(dist(b[0], b[9]), 1e-5);
+  const palm = (palmA + palmB) / 2;
+  // ① 食指指尖在上方两两相触、拇指指尖在下方两两相接（心形的两条闭合边）
+  const idxTip = dist(a[8], b[8]);
+  const thumbTip = dist(a[4], b[4]);
+  if (idxTip > palm * 2.0 || thumbTip > palm * 2.0) return false;
+  // ② 心尖朝下：拇指接触点须低于食指接触点
+  const idxY = (a[8].y + b[8].y) / 2, thumbY = (a[4].y + b[4].y) / 2;
+  if (thumbY < idxY + palm * .05) return false;
+  // ③ 左右分布：两只手掌中心明显分列两侧（排除单手/上下叠放）
+  const cxA = (a[0].x + a[9].x) / 2, cxB = (b[0].x + b[9].x) / 2;
+  if (Math.abs(cxA - cxB) < palm * .45) return false;
+  // ④ 每只手食指与拇指张开成半心（非捏合成圈、非握拳）
+  for (const h of [a, b]) {
+    const p = Math.max(dist(h[0], h[9]), 1e-5);
+    if (dist(h[8], h[4]) < p * 0.35) return false;   // 食指与拇指不能捏合（排除 OK/单手比心）
+  }
+  return true;
+}
+
+/* 双手合十（🙏）：两掌并拢贴合、指尖朝上（与比心互斥：比心要求左右分开） */
+function isPraying(a, b) {
+  const palm = (dist(a[0], a[9]) + dist(b[0], b[9])) / 2 || 1e-5;
+  const cxA = (a[0].x + a[9].x) / 2, cxB = (b[0].x + b[9].x) / 2;
+  if (Math.abs(cxA - cxB) > palm * 1.6) return false;                 // 两掌并拢
+  if (Math.abs((a[0].y + a[9].y) / 2 - (b[0].y + b[9].y) / 2) > palm * 1.5) return false; // 高度相近
+  if (dist(a[8], b[8]) > palm * 0.9) return false;                    // 两食指尖相贴（合十特征，区别于交叉）
+  if (a[8].y > a[0].y - palm * .2 || b[8].y > b[0].y - palm * .2) return false; // 指尖朝上
+  return true;
+}
+
+/* 双臂交叉（🙅）：两前臂在胸前交叉成 X，两手掌交叠且手腕交错 */
+function isCrossingArms(a, b) {
+  const palm = (dist(a[0], a[9]) + dist(b[0], b[9])) / 2 || 1e-5;
+  const cA = { x: (a[0].x + a[9].x) / 2, y: (a[0].y + a[9].y) / 2 };
+  const cB = { x: (b[0].x + b[9].x) / 2, y: (b[0].y + b[9].y) / 2 };
+  if (dist(cA, cB) > palm * 1.35) return false;                       // 两掌交叠
+  if ((a[0].x - cB.x) * (b[0].x - cA.x) >= 0) return false;           // 两手腕须交错分列对方掌心两侧
+  if (dist(a[12], a[0]) < palm * 1.05 || dist(b[12], b[0]) < palm * 1.05) return false; // 手掌张开
+  return true;
+}
+
+/* 双手组合：同款手势成对出现时升级为组合情绪 */
+function evaluateHands() {
+  if (multiHands.length >= 2) {
+    if (isHandHeart(multiHands[0], multiHands[1])) return 'twinheart'; // 双手合心优先
+    if (isPraying(multiHands[0], multiHands[1])) return 'pray';        // 双手合十 → 虔敬
+    if (isCrossingArms(multiHands[0], multiHands[1])) return 'refuse'; // 双臂交叉 → 拒否
+    const gs = multiHands.map(detectGesture);
+    if (gs[0] && gs[0] === gs[1]) {
+      if (gs[0] === 'calm') return 'bloom';        // 双手张开 → 盛放
+      if (gs[0] === 'anger') return 'battle';      // 双拳对峙 → 战意
+      if (gs[0] === 'sweetness') return 'adore';   // 双手比心 → 满溢
+      if (gs[0] === 'pride') return 'triumph';     // 双手点赞 → 凯旋
+      return gs[0];
+    }
+    return null;
+  }
+  return multiHands.length ? detectGesture(multiHands[0]) : null;
+}
+
+/* ================= 平滑投票 ================= */
+function pushVote(key) {
+  recent.push(key);
+  if (recent.length > 14) recent.shift();
+  if (!key) return;
+  const counts = {};
+  recent.forEach(k => { if (k) counts[k] = (counts[k] || 0) + 1; });
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  if (!best) return;
+  const ratio = best[1] / Math.max(recent.filter(Boolean).length, 1);
+  if (best[1] >= 5 && ratio >= 0.6) {
+    confidence = Math.min(1, ratio);
+    if (best[0] !== currentKey) setEmotion(best[0]);
+  } else if (best[0] !== currentKey) {
+    confidence = Math.max(0, confidence - 0.03);
+  }
+}
+
+function setEmotion(key) {
+  currentKey = key;
+  const e = EMOTIONS[key];
+  document.getElementById('eEmoji').textContent = e.emoji;
+  document.getElementById('eName').textContent = e.name;
+  document.getElementById('eGesture').textContent = e.gesture;
+  document.getElementById('eDesc').textContent = e.desc;
+  document.getElementById('patternName').textContent = e.pattern;
+  targetRGB = hexToRgb(e.colors[0]);
+  document.documentElement.style.setProperty('--accent', e.colors[0]);
+  document.documentElement.style.setProperty('--accent-soft', e.colors[0] + '1f');
+  badgeText.textContent = `${e.emoji} ${e.name}`;
+  rainDrops = []; ripples = []; rockets = []; sparks = [];
+  history.push(key);
+  if (history.length > 24) history.shift();
+  renderHistory();
+}
+
+function renderHistory() {
+  historyEl.innerHTML = '';
+  history.forEach(k => {
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    seg.style.background = EMOTIONS[k].colors[0] + '33';
+    seg.style.border = `1px solid ${EMOTIONS[k].colors[0]}`;
+    seg.style.color = EMOTIONS[k].colors[0];
+    seg.textContent = EMOTIONS[k].emoji;
+    seg.title = EMOTIONS[k].name;
+    historyEl.appendChild(seg);
+  });
+}
+
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+/* ================= 表情识别（Face Mesh 几何特征） ================= */
+let faceLandmarks = null, faceExpr = 'neutral', faceRecent = [];
+const FACE_MAP  = { happy: 'joy', angry: 'anger', sad: 'loss', surprised: 'wonder' };
+const FACE_TEXT = { happy: '😊 微笑', angry: '😠 愠怒', sad: '😢 低落', surprised: '😲 惊讶', neutral: '😐 平静' };
+
+function computeExpr(lm) {
+  const fw = dist(lm[127], lm[356]) || 1e-5;                 // 面宽（太阳穴间距）
+  const cornerY = (lm[61].y + lm[291].y) / 2;                // 嘴角
+  const mouthCY = (lm[13].y + lm[14].y) / 2;                 // 嘴缝中心
+  const lift = (mouthCY - cornerY) / fw;                     // 正=上扬(笑) 负=下垂(丧)
+  const open = dist(lm[13], lm[14]) / fw;                    // 张嘴度
+  const brow = (dist(lm[105], lm[159]) + dist(lm[334], lm[386])) / 2 / fw;  // 眉-眼距
+  const furrow = dist(lm[55], lm[285]) / fw;                 // 双眉间距(皱眉变窄)
+  if (brow > 0.085 && open > 0.05) return 'surprised';
+  if (furrow < 0.05 && lift < 0.012) return 'angry';
+  if (lift > 0.012) return 'happy';
+  if (lift < -0.012) return 'sad';
+  return 'neutral';
+}
+
+function onFaceResults(res) {
+  if (res.multiFaceLandmarks && res.multiFaceLandmarks.length) {
+    faceLandmarks = res.multiFaceLandmarks[0];
+    faceExpr = computeExpr(faceLandmarks);
+    faceRecent.push(faceExpr);
+    if (faceRecent.length > 12) faceRecent.shift();
+  } else {
+    faceLandmarks = null; faceExpr = 'neutral';
+    faceRecent.push('neutral');
+    if (faceRecent.length > 12) faceRecent.shift();
+  }
+  const has = !!faceLandmarks;
+  faceBadge.style.display = has ? 'flex' : 'none';
+  if (has) faceBadge.textContent = FACE_TEXT[faceExpr];
+  faceLine.textContent = has
+    ? `表情识别：${FACE_TEXT[faceExpr]}${faceExpr !== 'neutral' ? '（会驱动图谱）' : ''}`
+    : '表情识别：未检测到人脸';
+}
+
+/* 表情投票：近 12 帧中同一表情出现 ≥7 次 且非平静时生效（权重低于手势） */
+function faceVote() {
+  const counts = {};
+  faceRecent.forEach(e => { if (e !== 'neutral') counts[e] = (counts[e] || 0) + 1; });
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  if (best && best[1] >= 7 && FACE_MAP[best[0]]) return FACE_MAP[best[0]];
+  return null;
+}
+
+/* ================= 摄像头与模型 ================= */
+document.getElementById('startBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('startBtn');
+  btn.disabled = true; btn.textContent = '加载模型…';
+  try {
+    const hands = new Hands({
+      locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`
+    });
+    hands.setOptions({
+      maxNumHands: 2, modelComplexity: 1,
+      minDetectionConfidence: 0.6, minTrackingConfidence: 0.55
+    });
+    hands.onResults(onResults);
+    let faceMesh = null;
+    try {
+      faceMesh = new FaceMesh({
+        locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/${f}`
+      });
+      faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: false, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+      faceMesh.onResults(onFaceResults);
+    } catch (e) { faceMesh = null; }
+    const camera = new Camera(video, {
+      onFrame: async () => {
+        await hands.send({ image: video });
+        if (faceMesh) { try { await faceMesh.send({ image: video }); } catch (e) { /* 表情模型失败不影响手部 */ } }
+      },
+      width: 960, height: 720
+    });
+    await camera.start();
+    veil.classList.add('hidden');
+    badge.style.display = 'flex';
+  } catch (err) {
+    btn.disabled = false; btn.textContent = '重试';
+    const msg = (err && (err.name + ' ' + err.message)) || String(err);
+    if (/security|permission|NotAllowed/i.test(msg)) {
+      errMsg.innerHTML = '摄像头被页面容器拦截（内置预览面板不允许调用摄像头）。<br>请将本文件在 Chrome 或 Safari 中直接打开，或访问 <b>http://localhost:8000/hand-emotion-aura.html</b>，并在浏览器弹窗中允许摄像头权限。';
+    } else {
+      errMsg.textContent = '启动失败：' + msg + '（首次使用需联网加载识别模型）';
+    }
+  }
+});
+
+function onResults(res) {
+  if (res.multiHandLandmarks && res.multiHandLandmarks.length) {
+    multiHands = res.multiHandLandmarks;
+    landmarks = multiHands[0];
+    pushVote(evaluateHands() || faceVote());   // 手势优先，无手势时表情可驱动图谱
+  } else {
+    multiHands = [];
+    landmarks = null;
+    pushVote(faceVote());        // 无手势时表情独立驱动图谱
+    if (!recent.some(Boolean)) {
+      confidence = Math.max(0, confidence - 0.05);
+      if (confidence < 0.05 && currentKey) {
+        currentKey = null;
+        document.getElementById('eName').textContent = '等待识别';
+        document.getElementById('eEmoji').textContent = '🫱';
+        document.getElementById('eGesture').textContent = '将手放入摄像头画面';
+        document.getElementById('eDesc').textContent = '保持手势稳定约 0.5 秒';
+        document.getElementById('patternName').textContent = '待机纹样';
+        badgeText.textContent = '识别中…';
+      }
+    }
+  }
+}
+
+/* ================= 艺术纹样绘制工具 ================= */
+function heartPath(ctx, size) {
+  ctx.beginPath();
+  for (let i = 0; i <= 64; i++) {
+    const th = i / 64 * Math.PI * 2;
+    const x = 16 * Math.pow(Math.sin(th), 3);
+    const y = -(13 * Math.cos(th) - 5 * Math.cos(2 * th) - 2 * Math.cos(3 * th) - Math.cos(4 * th));
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+function glowDot(ctx, x, y, r, color, alpha) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r * 3);
+  g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.globalAlpha = alpha * .35; ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, r * 3, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = alpha; ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+function sparkle(ctx, x, y, r, color, alpha) {
+  ctx.strokeStyle = color; ctx.globalAlpha = alpha;
+  ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.moveTo(x - r, y); ctx.lineTo(x + r, y);
+  ctx.moveTo(x, y - r); ctx.lineTo(x, y + r);
+  ctx.stroke(); ctx.globalAlpha = 1;
+}
+
+/* ---- 立体化构成层：由参考画作笔法转译的三维体素 ----
+   折线残片→折带棱柱 / 三角尖刺→四面体+尖刺 / 弧钩→弧管+切线棱
+   十字刻痕→交叉杆 / 长基线→贯穿长棱 / 另散布八面体「宝石碎片」 */
+let shards = [], flats = [], lastFragKey = '__init__';
+const mulberry32 = s => () => {
+  s |= 0; s = s + 0x6D2B79F5 | 0;
+  let t = Math.imul(s ^ s >>> 15, 1 | s);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+};
+const EMOTION_KEYS = Object.keys(EMOTIONS);
+
+/* 轻量 3D 引擎：旋转 + 透视 */
+function rotXYZ(v, rx, ry, rz) {
+  let x = v.x, y = v.y, z = v.z || 0;
+  let c = Math.cos(rx), s = Math.sin(rx);
+  [y, z] = [y * c - z * s, y * s + z * c];
+  c = Math.cos(ry); s = Math.sin(ry);
+  [x, z] = [x * c + z * s, -x * s + z * c];
+  c = Math.cos(rz); s = Math.sin(rz);
+  [x, y] = [x * c - y * s, x * s + y * c];
+  return { x, y, z };
+}
+function norm3(v) { const l = Math.hypot(v.x, v.y, v.z) || 1; return { x: v.x / l, y: v.y / l, z: v.z / l }; }
+function faceNormal(w) {
+  const u = { x: w[1].x - w[0].x, y: w[1].y - w[0].y, z: w[1].z - w[0].z };
+  const v = { x: w[2].x - w[0].x, y: w[2].y - w[0].y, z: w[2].z - w[0].z };
+  return norm3({ x: u.y * v.z - u.z * v.y, y: u.z * v.x - u.x * v.z, z: u.x * v.y - u.y * v.x });
+}
+/* 两点之间生成一个长方体（6 个面），是所有「笔法」的体素基础 */
+function boxBetween(a, b, w, th) {
+  const dx = b.x - a.x, dy = b.y - a.y, dz = (b.z || 0) - (a.z || 0);
+  const len = Math.hypot(dx, dy, dz) || 1e-6;
+  const u = { x: dx / len, y: dy / len, z: dz / len };
+  const r = Math.abs(u.z) > 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 };
+  const v = norm3({ x: u.y * r.z - u.z * r.y, y: u.z * r.x - u.x * r.z, z: u.x * r.y - u.y * r.x });
+  const wx = u.y * v.z - u.z * v.y, wy = u.z * v.x - u.x * v.z, wz = u.x * v.y - u.y * v.x;
+  const P = (p, sv, sw) => ({ x: p.x + v.x * sv + wx * sw, y: p.y + v.y * sv + wy * sw, z: (p.z || 0) + v.z * sv + wz * sw });
+  const A = [P(a, -w / 2, -th / 2), P(a, w / 2, -th / 2), P(a, w / 2, th / 2), P(a, -w / 2, th / 2)];
+  const B = [P(b, -w / 2, -th / 2), P(b, w / 2, -th / 2), P(b, w / 2, th / 2), P(b, -w / 2, th / 2)];
+  return [[A[0], A[1], B[1], B[0]], [A[1], A[2], B[2], B[1]], [A[2], A[3], B[3], B[2]], [A[3], A[0], B[0], B[3]], [A[0], A[1], A[2], A[3]], [B[0], B[1], B[2], B[3]]];
+}
+function octaFaces(s) {
+  const V = [{ x: s, y: 0, z: 0 }, { x: -s, y: 0, z: 0 }, { x: 0, y: s, z: 0 }, { x: 0, y: -s, z: 0 }, { x: 0, y: 0, z: s }, { x: 0, y: 0, z: -s }];
+  return [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]].map(f => f.map(i => V[i]));
+}
+function baseShard(rng, i) {
+  return { stroke: i % 3, alpha: .55 + rng() * .35,
+    x: .08 + rng() * .84, y: .08 + rng() * .84,
+    s: .11 + rng() * .15,
+    rx0: rng() * 6.28, ry0: rng() * 6.28, rz0: rng() * 6.28,
+    vrx: (rng() - .5) * .5, vry: (rng() - .5) * .5, vrz: (rng() - .5) * .34,
+    drift: rng() * 6.28, faces: [], lines: [] };
+}
+
+function genShards(key) {
+  const idx = EMOTION_KEYS.indexOf(key);
+  const gray = idx < 0;
+  const rng = mulberry32((idx < 0 ? 99 : idx + 1) * 1337 + 17);
+  shards = []; flats = [];
+  const N = gray ? 7 : 13;
+  for (let i = 0; i < N; i++) {
+    const sh = baseShard(rng, i);
+    const kind = ['beam', 'tri', 'arc', 'hook', 'cross3', 'octa'][Math.floor(rng() * 6)];
+    if (kind === 'beam') {              // 折线残片 → 三维折带
+      let x = -.42, y = (rng() - .5) * .4;
+      const path = [{ x, y, z: 0 }];
+      const n = 4 + Math.floor(rng() * 3);
+      for (let k = 0; k < n; k++) { x += .16 + rng() * .1; y = (rng() - .5) * .5; path.push({ x: Math.min(x, .46), y, z: 0 }); }
+      for (let k = 0; k < path.length - 1; k++)
+        sh.faces.push(...boxBetween(path[k], path[k + 1], .075, .06));
+    } else if (kind === 'tri') {        // 三角尖刺残片 → 四面体 + 延伸尖刺棱
+      const A = { x: -.38, y: .28 - rng() * .3, z: 0 },
+            B = { x: .38, y: .32 - rng() * .5, z: 0 },
+            C = { x: -.05 + (rng() - .5) * .3, y: -.34 + rng() * .2, z: 0 };
+      const D = { x: (A.x + B.x + C.x) / 3, y: (A.y + B.y + C.y) / 3, z: .42 + rng() * .18 };
+      sh.faces.push([A, B, C], [A, B, D], [B, C, D], [C, A, D]);
+      const dir = norm3({ x: B.x - A.x, y: B.y - A.y, z: 0 });
+      sh.lines.push([B, { x: B.x + dir.x * .3, y: B.y + dir.y * .3, z: .1 }]);
+    } else if (kind === 'arc') {        // 弧段 → 三维弧管（带轻微螺旋起伏）
+      const r = .24 + rng() * .14, a0 = rng() * 6.28, span = 1.4 + rng() * 1.2, m = 5;
+      let prev = { x: Math.cos(a0) * r, y: Math.sin(a0) * r, z: 0 };
+      for (let k = 1; k <= m; k++) {
+        const a = a0 + span * k / m;
+        const cur = { x: Math.cos(a) * r, y: Math.sin(a) * r, z: Math.sin(k / m * Math.PI) * .08 };
+        sh.faces.push(...boxBetween(prev, cur, .05, .05));
+        prev = cur;
+      }
+    } else if (kind === 'hook') {       // 弧钩 → 短弧管 + 切线甩出棱
+      const r = .16 + rng() * .12, a0 = rng() * 6.28, span = Math.PI * (.5 + rng() * .4), m = 4;
+      let prev = { x: Math.cos(a0) * r, y: Math.sin(a0) * r, z: 0 };
+      for (let k = 1; k <= m; k++) {
+        const a = a0 + span * k / m;
+        const cur = { x: Math.cos(a) * r, y: Math.sin(a) * r, z: 0 };
+        sh.faces.push(...boxBetween(prev, cur, .045, .045));
+        prev = cur;
+      }
+      const tx = -Math.sin(a0 + span), ty = Math.cos(a0 + span);
+      sh.lines.push([prev, { x: prev.x + tx * .38, y: prev.y + ty * .38, z: .12 }]);
+    } else if (kind === 'cross3') {     // 十字刻痕 → 两根交叉杆
+      const d = .26 + rng() * .08, phi = rng() * 3.14;
+      const c1x = Math.cos(phi) * d, c1y = Math.sin(phi) * d;
+      sh.faces.push(...boxBetween({ x: -c1x, y: -c1y, z: 0 }, { x: c1x, y: c1y, z: 0 }, .055, .055));
+      const psi = phi + Math.PI / 2 + (rng() - .5) * .4;
+      const c2x = Math.cos(psi) * d * .8, c2y = Math.sin(psi) * d * .8;
+      sh.faces.push(...boxBetween({ x: -c2x, y: -c2y, z: .02 }, { x: c2x, y: c2y, z: .02 }, .045, .045));
+    } else {                            // 宝石碎片：八面体
+      sh.faces.push(...octaFaces(.14 + rng() * .09));
+    }
+    shards.push(sh);
+  }
+  for (let i = 0; i < 2; i++) {         // 贯穿基线 → 长棱柱（两段微折）
+    const sh = baseShard(rng, i);
+    sh.s = .95; sh.x = .5; sh.y = .16 + i * .58 + rng() * .08;
+    sh.alpha = .34; sh.rx0 = 0; sh.ry0 = 0;
+    sh.vrx = 0; sh.vry = 0; sh.vrz = (rng() - .5) * .06;
+    const b1 = (rng() - .5) * .1, b2 = (rng() - .5) * .06;
+    const P0 = { x: -.48, y: 0, z: 0 }, P1 = { x: 0, y: b1, z: .015 }, P2 = { x: .48, y: b1 + b2, z: 0 };
+    sh.faces.push(...boxBetween(P0, P1, .02, .05), ...boxBetween(P1, P2, .02, .05));
+    shards.push(sh);
+  }
+  for (let i = 0; i < (gray ? 3 : 5); i++) {   // 保留少量平面十字刻痕（墨线质感）
+    flats.push({ x: .1 + rng() * .8, y: .1 + rng() * .8, s: .04 + rng() * .05,
+      rot: rng() * 6.28, vr: (rng() - .5) * .3, drift: rng() * 6.28,
+      stroke: i % 3, alpha: .4 + rng() * .3 });
+  }
+}
+
+function drawShards(S, t, energy, pal, gray) {
+  const cx = S / 2, cy = S / 2;
+  const colors = gray ? ['#5b6b80', '#6b7a8d', '#7d8b9d'] : pal;
+  const L = norm3({ x: -.42, y: -.58, z: -.7 });
+  const lw = Math.max(1, S * .0016);
+  const items = [];
+
+  shards.forEach(sh => {
+    const rx = sh.rx0 + t * sh.vrx * (.4 + energy);
+    const ry = sh.ry0 + t * sh.vry * (.4 + energy);
+    const rz = sh.rz0 + t * sh.vrz * (.4 + energy);
+    const px = cx + (sh.x - .5) * S * .9 + Math.sin(t * .3 + sh.drift) * S * .012;
+    const py = cy + (sh.y - .5) * S * .9 + Math.cos(t * .26 + sh.drift) * S * .012;
+    const color = colors[sh.stroke % 3];
+    const sc = sh.s * S;
+    sh.faces.forEach(face => {
+      const w = face.map(v => {
+        const r = rotXYZ(v, rx, ry, rz);
+        return { x: r.x * sc + px, y: r.y * sc + py, z: r.z * sc };
+      });
+      const n = faceNormal(w);
+      const depth = (w[0].z + w[1].z + w[2].z + (w[3] ? w[3].z : w[2].z)) / (w[3] ? 4 : 3);
+      items.push({ type: 'face', w, n, depth, color, alpha: sh.alpha });
+    });
+    (sh.lines || []).forEach(line => {
+      const w = line.map(v => {
+        const r = rotXYZ(v, rx, ry, rz);
+        return { x: r.x * sc + px, y: r.y * sc + py, z: r.z * sc };
+      });
+      items.push({ type: 'line', w, depth: (w[0].z + w[1].z) / 2, color, alpha: sh.alpha });
+    });
+  });
+
+  items.sort((a, b) => b.depth - a.depth);   // 画家算法：远 → 近
+  actx.lineJoin = 'round';
+  items.forEach(it => {
+    if (it.type === 'face') {
+      const dot = it.n.x * L.x + it.n.y * L.y + it.n.z * L.z;
+      const bright = .5 + .5 * Math.max(-1, Math.min(1, dot));
+      actx.globalAlpha = it.alpha * (.07 + .13 * bright) * (.35 + .65 * energy);
+      actx.fillStyle = it.color;
+      actx.beginPath();
+      it.w.forEach((p, i) => i ? actx.lineTo(p.x, p.y) : actx.moveTo(p.x, p.y));
+      actx.closePath(); actx.fill();
+      actx.globalAlpha = it.alpha * (.28 + .4 * bright) * (.45 + .55 * energy);
+      actx.strokeStyle = it.color; actx.lineWidth = lw;
+      actx.stroke();
+    } else {
+      actx.globalAlpha = it.alpha * .6 * (.4 + .6 * energy);
+      actx.strokeStyle = it.color; actx.lineWidth = lw * 1.15;
+      actx.beginPath();
+      it.w.forEach((p, i) => i ? actx.lineTo(p.x, p.y) : actx.moveTo(p.x, p.y));
+      actx.stroke();
+    }
+  });
+
+  flats.forEach(f => {                       // 平面墨线十字
+    const rot = f.rot + t * f.vr * (.4 + energy);
+    const px = cx + (f.x - .5) * S * .9 + Math.sin(t * .33 + f.drift) * S * .01;
+    const py = cy + (f.y - .5) * S * .9 + Math.cos(t * .27 + f.drift) * S * .01;
+    const half = .5 * f.s * S;
+    actx.save(); actx.translate(px, py); actx.rotate(rot);
+    actx.globalAlpha = f.alpha * (.35 + .45 * energy);
+    actx.strokeStyle = colors[f.stroke % 3]; actx.lineWidth = lw;
+    actx.beginPath();
+    actx.moveTo(-half, 0); actx.lineTo(half, 0);
+    actx.moveTo(0, -half); actx.lineTo(0, half);
+    actx.stroke(); actx.restore();
+  });
+  actx.globalAlpha = 1;
+}
+
+/* 指尖立体宝石：旋转的八面体线框 */
+const GEM_EDGES = [[0, 2], [2, 1], [1, 3], [3, 0], [0, 4], [2, 4], [1, 4], [3, 4], [0, 5], [2, 5], [1, 5], [3, 5]];
+function drawGem(ctx, x, y, r, rx, ry, color, alpha) {
+  const cxr = Math.cos(rx), sxr = Math.sin(rx), cyr = Math.cos(ry), syr = Math.sin(ry);
+  const P = [[r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r]].map(([a, b, c]) => {
+    let yv = b * cxr - c * sxr, zv = b * sxr + c * cxr;
+    const xv = a * cyr + zv * syr; zv = -a * syr + zv * cyr;
+    const f = 2.4 / (2.4 + zv / (r || 1));
+    return [x + xv * f, y + yv * f];
+  });
+  ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  GEM_EDGES.forEach(([i, j]) => { ctx.moveTo(P[i][0], P[i][1]); ctx.lineTo(P[j][0], P[j][1]); });
+  ctx.stroke();
+}
+
+/* 每种情绪的专属纹样 */
+function drawPattern(key, S, t, energy) {
+  const cx = S / 2, cy = S / 2;
+  const has = EMOTIONS[key];
+  const pal = has ? has.colors : ['#475569', '#64748b', '#94a3b8'];
+  actx.lineCap = 'round';
+
+  switch (key) {
+    case 'calm': { // 水波涟漪
+      for (let k = 0; k < 5; k++) {
+        const ph = ((t * 0.10 + k / 5) % 1);
+        const r = ph * S * 0.46 + S * 0.05;
+        actx.globalAlpha = (1 - ph) * 0.5 * energy;
+        actx.strokeStyle = pal[k % 3]; actx.lineWidth = 2.2;
+        actx.beginPath(); actx.arc(cx, cy, r, 0, Math.PI * 2); actx.stroke();
+      }
+      for (let i = 0; i < 24; i++) {
+        const ang = i / 24 * Math.PI * 2;
+        const r = S * (0.30 + Math.sin(t * 1.2 + i) * 0.04);
+        glowDot(actx, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, S * .008, pal[2], .5 * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'joy': { // 日光绽放
+      const rot = t * 0.35;
+      for (let i = 0; i < 16; i++) {
+        const ang = rot + i / 16 * Math.PI * 2;
+        const len = S * (0.24 + Math.sin(t * 2 + i * 1.7) * 0.05) * energy;
+        const gr = actx.createLinearGradient(cx, cy, cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+        gr.addColorStop(0, pal[0] + '00'); gr.addColorStop(1, pal[i % 3]);
+        actx.strokeStyle = gr; actx.lineWidth = S * .012;
+        actx.beginPath(); actx.moveTo(cx + Math.cos(ang) * S * .09, cy + Math.sin(ang) * S * .09);
+        actx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len); actx.stroke();
+      }
+      for (let i = 0; i < 14; i++) {
+        const ang = i / 14 * Math.PI * 2 + t * .8;
+        const r = S * 0.38 + Math.sin(t * 1.5 + i * 2) * S * .03;
+        glowDot(actx, cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, S * .007, pal[2], .8 * energy);
+      }
+      break;
+    }
+    case 'pride': { // 流星升腾
+      for (let i = 0; i < 8; i++) {
+        const x = S * (0.12 + i * 0.11);
+        const ph = ((t * 0.22 + i * 0.37) % 1);
+        const y = S * (0.92 - ph * 0.84);
+        const tail = S * 0.16 * (1 - ph * .5);
+        const gr = actx.createLinearGradient(x, y, x + tail * .5, y + tail);
+        gr.addColorStop(0, pal[i % 3]); gr.addColorStop(1, pal[0] + '00');
+        actx.globalAlpha = (1 - ph) * .9 * energy;
+        actx.strokeStyle = gr; actx.lineWidth = 2.6;
+        actx.beginPath(); actx.moveTo(x, y); actx.lineTo(x + tail * .5, y + tail); actx.stroke();
+        glowDot(actx, x, y, S * .008, pal[2], (1 - ph) * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'focus': { // 猎准星环
+      actx.lineWidth = 1.6;
+      [0.16, 0.26, 0.36].forEach((rr, i) => {
+        actx.globalAlpha = (0.75 - i * 0.18) * energy;
+        actx.setLineDash([S * .02, S * .015]);
+        actx.lineDashOffset = -t * S * .04 * (i % 2 ? -1 : 1);
+        actx.beginPath(); actx.arc(cx, cy, S * rr, 0, Math.PI * 2); actx.stroke();
+      });
+      actx.setLineDash([]);
+      for (let i = 0; i < 4; i++) {
+        const ang = i / 4 * Math.PI * 2 + Math.PI / 4;
+        actx.globalAlpha = .9 * energy; actx.lineWidth = 2.4; actx.strokeStyle = pal[1];
+        actx.beginPath();
+        actx.moveTo(cx + Math.cos(ang) * S * .40, cy + Math.sin(ang) * S * .40);
+        actx.lineTo(cx + Math.cos(ang) * S * .46, cy + Math.sin(ang) * S * .46);
+        actx.stroke();
+      }
+      const sweep = t * 1.2;
+      const gr = actx.createLinearGradient(cx, cy, cx + Math.cos(sweep) * S * .44, cy + Math.sin(sweep) * S * .44);
+      gr.addColorStop(0, pal[2] + '00'); gr.addColorStop(1, pal[2]);
+      actx.globalAlpha = .8; actx.strokeStyle = gr; actx.lineWidth = 2;
+      actx.beginPath(); actx.moveTo(cx, cy); actx.lineTo(cx + Math.cos(sweep) * S * .44, cy + Math.sin(sweep) * S * .44); actx.stroke();
+      glowDot(actx, cx, cy, S * .012, pal[1], energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'anger': { // 雷光迸裂
+      const seed = Math.floor(t * 7);
+      for (let i = 0; i < 7; i++) {
+        let x = cx, y = cy, ang = i / 7 * Math.PI * 2 + seed * 0.13;
+        actx.strokeStyle = pal[i % 3]; actx.globalAlpha = .9 * energy;
+        actx.lineWidth = 2.4; actx.shadowColor = pal[0]; actx.shadowBlur = S * .015;
+        actx.beginPath(); actx.moveTo(x, y);
+        for (let s = 1; s <= 5; s++) {
+          const rr = S * 0.09 * s;
+          ang += (Math.sin(seed * 3.7 + i * 5.1 + s * 2.3) - .5) * 0.9;
+          x = cx + Math.cos(ang) * rr; y = cy + Math.sin(ang) * rr;
+          actx.lineTo(x, y);
+        }
+        actx.stroke(); actx.shadowBlur = 0;
+        glowDot(actx, x, y, S * .007, pal[2], .9 * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'ease': { // 莲华轮转
+      [[10, 0.30, 1, 0], [14, 0.40, -1, Math.PI / 10]].forEach(([N, rr, dir, off], li) => {
+        for (let i = 0; i < N; i++) {
+          const ang = dir * t * 0.4 + off + i / N * Math.PI * 2;
+          const len = S * rr * (1 + Math.sin(t * 1.4 + i) * 0.05) * energy;
+          actx.save();
+          actx.translate(cx + Math.cos(ang) * len * .55, cy + Math.sin(ang) * len * .55);
+          actx.rotate(ang);
+          actx.strokeStyle = pal[(i + li) % 3]; actx.globalAlpha = .7; actx.lineWidth = 2;
+          actx.beginPath();
+          actx.ellipse(0, 0, len * .48, len * .13, 0, 0, Math.PI * 2);
+          actx.stroke(); actx.restore();
+        }
+      });
+      glowDot(actx, cx, cy, S * .02, pal[2], energy);
+      break;
+    }
+    case 'loss': { // 细雨低语
+      if (rainDrops.length < 60 && Math.random() < .6)
+        rainDrops.push({ x: rnd(0, S), y: -20, vy: rnd(2.2, 4.2) * energy + 1.4, len: rnd(10, 26) });
+      actx.lineWidth = 1.6;
+      rainDrops.forEach(d => {
+        d.y += d.vy;
+        actx.strokeStyle = pal[Math.floor(d.x / S * 3)]; actx.globalAlpha = .55;
+        actx.beginPath(); actx.moveTo(d.x, d.y); actx.lineTo(d.x - d.len * .12, d.y + d.len); actx.stroke();
+        if (d.y > S * 0.94) { ripples.push({ x: d.x, r: 2, a: .6 }); d.y = -20; d.x = rnd(0, S); }
+      });
+      ripples = ripples.filter(p => p.a > 0);
+      ripples.forEach(p => {
+        p.r += 1.4; p.a -= .012;
+        actx.globalAlpha = p.a; actx.strokeStyle = pal[1]; actx.lineWidth = 1.4;
+        actx.beginPath(); actx.ellipse(p.x, S * 0.94, p.r * 1.8, p.r * .55, 0, 0, Math.PI * 2); actx.stroke();
+      });
+      actx.globalAlpha = 1; break;
+    }
+    case 'passion': { // 烟火盛夜
+      if (t - lastRocket > 0.55) {
+        lastRocket = t;
+        rockets.push({ x: rnd(S * .2, S * .8), y: S * rnd(.15, .55), age: 0, burst: false });
+      }
+      rockets = rockets.filter(rk => rk.age < 0.45);
+      rockets.forEach(rk => {
+        rk.age += 0.016;
+        if (rk.age < 0.4) {
+          glowDot(actx, rk.x, S * .95 - rk.age * S * 1.6, S * .007, pal[2], energy);
+        } else if (!rk.burst) {
+          rk.burst = true;
+          const by = S * .95 - .4 * S * 1.6;
+          for (let i = 0; i < 26; i++) {
+            const a = i / 26 * Math.PI * 2, v = rnd(1.2, 2.6);
+            sparks.push({ x: rk.x, y: by, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, c: pal[i % 3] });
+          }
+        }
+      });
+      sparks = sparks.filter(p => p.life > 0);
+      sparks.forEach(p => {
+        p.x += p.vx; p.y += p.vy; p.vy += .02; p.life -= .014;
+        glowDot(actx, p.x, p.y, S * .006, p.c, p.life * energy);
+      });
+      actx.globalAlpha = 1; break;
+    }
+    case 'sweetness': { // 心形共振
+      const beat = 1 + Math.pow(Math.max(Math.sin(t * 3.2), 0), 6) * 0.12 * energy;
+      actx.save(); actx.translate(cx, cy - S * .02); actx.scale(S / 17 * .42 * beat, S / 17 * .42 * beat);
+      actx.strokeStyle = pal[0]; actx.lineWidth = 2.2 / (S / 17 * .42); actx.globalAlpha = .9;
+      actx.shadowColor = pal[0]; actx.shadowBlur = S * .02;
+      heartPath(actx); actx.stroke(); actx.shadowBlur = 0;
+      actx.globalAlpha = .18; actx.fillStyle = pal[1]; actx.fill();
+      actx.restore();
+      for (let k = 0; k < 6; k++) {
+        const ang = t * .7 + k / 6 * Math.PI * 2;
+        const r = S * .36 + Math.sin(t * 2 + k) * S * .02;
+        actx.save();
+        actx.translate(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+        actx.scale(S / 17 * .05, S / 17 * .05); actx.rotate(Math.sin(ang * 2) * .3);
+        actx.globalAlpha = .85; actx.fillStyle = pal[k % 3];
+        heartPath(actx); actx.fill(); actx.restore();
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'hope': { // 许愿流星
+      for (let k = 0; k < 3; k++) {
+        const ph = ((t * .28 + k * .41) % 1);
+        const x = S * (0.08 + ph * 0.86), y = S * (0.14 + ph * 0.62) + Math.sin(k) * S * .08;
+        const tail = S * .13;
+        const gr = actx.createLinearGradient(x, y, x - tail, y - tail * .7);
+        gr.addColorStop(0, pal[k % 3]); gr.addColorStop(1, pal[0] + '00');
+        actx.globalAlpha = Math.max(Math.sin(ph * Math.PI), 0) * .95;
+        actx.strokeStyle = gr; actx.lineWidth = 2.6;
+        actx.beginPath(); actx.moveTo(x, y); actx.lineTo(x - tail, y - tail * .7); actx.stroke();
+        sparkle(actx, x, y, S * .016, pal[2], Math.max(Math.sin(ph * Math.PI), 0) * energy);
+      }
+      for (let i = 0; i < 20; i++) {
+        const sx = (Math.sin(i * 12.9898) * .5 + .5) * S, sy = (Math.sin(i * 78.233) * .5 + .5) * S;
+        actx.globalAlpha = .25 + .25 * Math.sin(t * 2 + i) * energy;
+        actx.fillStyle = pal[2];
+        actx.beginPath(); actx.arc(sx, sy, 1.4, 0, Math.PI * 2); actx.fill();
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'freedom': { // 海浪层涌
+      for (let L = 0; L < 4; L++) {
+        actx.strokeStyle = pal[L % 3]; actx.globalAlpha = .55 + L * .1; actx.lineWidth = 2.4;
+        actx.beginPath();
+        for (let x = 0; x <= S; x += 6) {
+          const y = cy + Math.sin(x / S * Math.PI * 3 + t * (1.1 + L * .3) + L * 1.4) * S * (.05 + L * .022) * energy + (L - 1.5) * S * .05;
+          x === 0 ? actx.moveTo(x, y) : actx.lineTo(x, y);
+        }
+        actx.stroke();
+      }
+      for (let i = 0; i < 10; i++) {
+        const ph = ((t * .5 + i * .1) % 1);
+        const x = ph * S;
+        const y = cy + Math.sin(x / S * Math.PI * 3 + t * 1.1) * S * .05 * energy - S * .05;
+        glowDot(actx, x, y, S * .006, pal[2], (1 - ph) * .8 * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'wonder': { // 星轨闪烁
+      pal.forEach((color, i) => {
+        const radius = S * (0.20 + i * 0.13);
+        const speed = (i % 2 ? -1 : 1) * (0.5 + i * .35);
+        const count = 9 + i * 7;
+        for (let k = 0; k < count; k++) {
+          const ang = k / count * Math.PI * 2 + t * speed * (0.4 + energy);
+          const rr = radius + Math.sin(t * 2 + k * 3 + i) * S * .015;
+          const tw = .3 + .6 * Math.abs(Math.sin(t * 2.4 + k * 1.9));
+          if ((k + i) % 4 === 0) sparkle(actx, cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr, S * .012, color, tw * energy);
+          else glowDot(actx, cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr, S * .006, color, tw * energy);
+        }
+      });
+      sparkle(actx, cx, cy, S * .045, pal[2], .5 + .5 * Math.sin(t * 3) * energy);
+      break;
+    }
+    case 'love': { // 心语星环
+      const N = 42;
+      for (let i = 0; i < N; i++) {
+        const th = i / N * Math.PI * 2;
+        const px = 16 * Math.pow(Math.sin(th), 3);
+        const py = -(13 * Math.cos(th) - 5 * Math.cos(2 * th) - 2 * Math.cos(3 * th) - Math.cos(4 * th));
+        const sc = S / 17 * .40 * (1 + Math.sin(t * 2 + i * .5) * .03 * energy);
+        glowDot(actx, cx + px * sc, cy + py * sc - S * .02, S * .006, pal[i % 3], .85 * energy);
+      }
+      for (let k = 0; k < 3; k++) {
+        const ang = -t * .6 + k / 3 * Math.PI * 2;
+        sparkle(actx, cx + Math.cos(ang) * S * .12, cy + Math.sin(ang) * S * .12 - S * .02, S * .014, pal[2], .9);
+      }
+      for (let i = 0; i < 12; i++) {
+        const ang = i / 12 * Math.PI * 2 + t * .3;
+        glowDot(actx, cx + Math.cos(ang) * S * .42, cy + Math.sin(ang) * S * .42, S * .005, pal[1], .6 * energy);
+      }
+      break;
+    }
+    case 'bloom': { // 曼陀罗绽放
+      [[12, 0.22, .5, 0], [16, 0.32, -.4, .3], [20, 0.43, .35, .7]].forEach(([N, rr, sp, ph], li) => {
+        for (let i = 0; i < N; i++) {
+          const ang = t * sp + ph + i / N * Math.PI * 2;
+          const len = S * rr * (1 + Math.sin(t * 1.3 + i * .8) * .06) * energy;
+          actx.save();
+          actx.translate(cx + Math.cos(ang) * len * .6, cy + Math.sin(ang) * len * .6);
+          actx.rotate(ang);
+          actx.fillStyle = pal[(i + li) % 3]; actx.globalAlpha = .8;
+          actx.beginPath(); actx.ellipse(0, 0, len * .42, len * .09, 0, 0, Math.PI * 2); actx.fill();
+          actx.restore();
+        }
+      });
+      for (let i = 0; i < 8; i++) {
+        const ang = i / 8 * Math.PI * 2 - t * .6;
+        glowDot(actx, cx + Math.cos(ang) * S * .1, cy + Math.sin(ang) * S * .1, S * .009, pal[2], energy);
+      }
+      glowDot(actx, cx, cy, S * .025, pal[2], energy);
+      break;
+    }
+    case 'contempt': { // 讥诮裂纹：裂纹自中心蔓延，一道歪斜的讥笑弧线
+      const seed = Math.floor(t * .6);
+      for (let c = 0; c < 6; c++) {
+        let x = cx, y = cy, ang = c / 6 * Math.PI * 2 + seed * .9;
+        actx.strokeStyle = pal[c % 3]; actx.lineWidth = 1.8; actx.globalAlpha = .85 * energy;
+        actx.beginPath(); actx.moveTo(x, y);
+        for (let s = 1; s <= 6; s++) {
+          const rr = S * .05 * s;
+          ang += (Math.sin(seed * 9.3 + c * 7.7 + s * 3.1) - .5) * 1.2;
+          x = cx + Math.cos(ang) * rr; y = cy + Math.sin(ang) * rr;
+          actx.lineTo(x, y);
+        }
+        actx.stroke();
+      }
+      actx.globalAlpha = .9 * energy; actx.strokeStyle = pal[1]; actx.lineWidth = 2.6;
+      actx.beginPath();
+      actx.ellipse(cx - S * .02, cy + S * .1, S * .18, S * .06, -.18, Math.PI * .1, Math.PI * .9);
+      actx.stroke();
+      glowDot(actx, cx + S * .16, cy + S * .1, S * .007, pal[2], energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'battle': { // 对冲战波：左右冲击波迎面对撞，中心迸裂火花
+      const ph = (t * 0.8) % 1;
+      const rr = ph * S * 0.52;
+      actx.lineWidth = 2.4;
+      actx.strokeStyle = pal[0]; actx.globalAlpha = (1 - ph) * .8 * energy;
+      actx.beginPath(); actx.arc(0, cy, rr, -Math.PI / 2, Math.PI / 2); actx.stroke();
+      actx.strokeStyle = pal[1];
+      actx.beginPath(); actx.arc(S, cy, rr, Math.PI / 2, Math.PI * 1.5); actx.stroke();
+      const clash = Math.pow(Math.max(Math.sin(ph * Math.PI), 0), 8);
+      if (clash > .05) {
+        glowDot(actx, cx, cy, S * .012 + clash * S * .02, pal[2], clash * energy);
+        for (let i = 0; i < 6; i++) {
+          const ang = i / 6 * Math.PI * 2 + ph * 3;
+          const d = clash * S * .12;
+          sparkle(actx, cx + Math.cos(ang) * d, cy + Math.sin(ang) * d, S * .012, pal[2], clash * energy);
+        }
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'adore': { // 双心环绕：两颗心沿椭圆轨道追逐，中心溢出光
+      const beat = 1 + Math.pow(Math.max(Math.sin(t * 3.4), 0), 6) * .1 * energy;
+      actx.setLineDash([S * .02, S * .02]);
+      actx.strokeStyle = pal[1]; actx.globalAlpha = .4; actx.lineWidth = 1.4;
+      actx.beginPath(); actx.ellipse(cx, cy, S * .27, S * .15, 0, 0, Math.PI * 2); actx.stroke();
+      actx.setLineDash([]);
+      for (let k = 0; k < 2; k++) {
+        const ang = t * .9 + k * Math.PI;
+        const x = cx + Math.cos(ang) * S * .27, y = cy + Math.sin(ang) * S * .15;
+        actx.save(); actx.translate(x, y - S * .01);
+        actx.scale(S / 17 * .11 * beat, S / 17 * .11 * beat);
+        actx.rotate(Math.sin(ang * 2) * .25);
+        actx.globalAlpha = .95; actx.fillStyle = pal[k % 3];
+        heartPath(actx); actx.fill(); actx.restore();
+      }
+      glowDot(actx, cx, cy, S * .02 + Math.sin(t * 3.4) * S * .004, pal[2], energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'twinheart': { // 双瓣同心：左右两瓣心形向中心合拢，合成一颗完整的心
+      const beat = 1 + Math.pow(Math.max(Math.sin(t * 3.1), 0), 6) * .12 * energy;
+      const drawHalf = (side, color) => {
+        actx.save();
+        actx.translate(cx + side * S * .055 * (1.2 - beat), cy - S * .01);
+        actx.scale(S / 17 * .20 * beat, S / 17 * .20 * beat);
+        actx.beginPath();
+        // 半颗心：从底部心尖沿一侧弧线到顶部凹口再回到心尖
+        actx.moveTo(0, 17);
+        actx.bezierCurveTo(side * 15, 5, side * 16, -10, side * 8, -13);
+        actx.bezierCurveTo(side * 4, -15, 0, -12, 0, -8);
+        actx.lineTo(0, 17);
+        actx.closePath();
+        actx.globalAlpha = .78 * energy; actx.fillStyle = color; actx.fill();
+        actx.globalAlpha = .95; actx.lineWidth = 1.2 / (S / 17 * .20);
+        actx.strokeStyle = '#fff'; actx.stroke();
+        actx.restore();
+      };
+      drawHalf(-1, pal[0]);
+      drawHalf(1, pal[1]);
+      // 中心合拢处的光点与上升的小心粒子
+      glowDot(actx, cx, cy + S * .09, S * .016 + Math.sin(t * 3.1) * S * .004, pal[2], energy);
+      for (let i = 0; i < 8; i++) {
+        const ph = (t * .35 + i / 8) % 1;
+        const x = cx + Math.sin(i * 2.7) * S * .12;
+        const y = cy - ph * S * .24;
+        actx.save(); actx.translate(x, y);
+        actx.scale(S / 17 * .025, S / 17 * .025);
+        actx.globalAlpha = (1 - ph) * .8 * energy; actx.fillStyle = pal[i % 3];
+        heartPath(actx); actx.fill(); actx.restore();
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'triumph': { // 桂冠加冕：双环桂叶托起升腾的光柱
+      for (let side = 0; side < 2; side++) {
+        const dir = side ? -1 : 1;
+        for (let i = 0; i < 9; i++) {
+          const a = Math.PI / 2 + dir * (.28 + i * .16);
+          const rr = S * .33 * (1 + Math.sin(t * 1.2 + i) * .02);
+          actx.save();
+          actx.translate(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+          actx.rotate(a + dir * .8);
+          actx.fillStyle = pal[i % 3]; actx.globalAlpha = .8;
+          actx.beginPath(); actx.ellipse(0, 0, S * .045, S * .012, 0, 0, Math.PI * 2); actx.fill();
+          actx.restore();
+        }
+      }
+      for (let i = 0; i < 7; i++) {
+        const ang = -Math.PI / 2 + (i - 3) * .22 + Math.sin(t + i) * .04;
+        const len = S * (.18 + Math.sin(t * 2 + i * 1.3) * .05) * energy;
+        const gr = actx.createLinearGradient(cx, cy, cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
+        gr.addColorStop(0, pal[0] + '00'); gr.addColorStop(1, pal[2]);
+        actx.strokeStyle = gr; actx.lineWidth = S * .008; actx.globalAlpha = .8;
+        actx.beginPath(); actx.moveTo(cx + Math.cos(ang) * S * .1, cy + Math.sin(ang) * S * .1);
+        actx.lineTo(cx + Math.cos(ang) * (S * .1 + len), cy + Math.sin(ang) * (S * .1 + len)); actx.stroke();
+      }
+      glowDot(actx, cx, cy, S * .02, pal[2], energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'insight': { // 灵光乍现：核心爆亮，光束放射闪现
+      const pulse = .55 + Math.sin(t * 4) * .45;
+      glowDot(actx, cx, cy, S * .05 * (1 + pulse * .4), pal[1], energy);
+      glowDot(actx, cx, cy, S * .018, '#ffffff', energy * pulse);
+      for (let i = 0; i < 12; i++) {
+        const ang = -Math.PI / 2 + (i - 5.5) * .24 + Math.sin(t * 2 + i) * .05;
+        const len = S * (.16 + .20 * pulse + Math.sin(t * 5 + i * 2.1) * .05) * energy;
+        const gr = actx.createLinearGradient(cx, cy, cx + Math.cos(ang) * (S * .07 + len), cy + Math.sin(ang) * (S * .07 + len));
+        gr.addColorStop(0, pal[0] + '00'); gr.addColorStop(1, pal[i % 3]);
+        actx.strokeStyle = gr; actx.lineWidth = S * .009; actx.globalAlpha = .85;
+        actx.beginPath(); actx.moveTo(cx + Math.cos(ang) * S * .07, cy + Math.sin(ang) * S * .07);
+        actx.lineTo(cx + Math.cos(ang) * (S * .07 + len), cy + Math.sin(ang) * (S * .07 + len)); actx.stroke();
+      }
+      actx.globalAlpha = .5 * energy; actx.strokeStyle = pal[2]; actx.lineWidth = 1.6;
+      actx.beginPath(); actx.arc(cx, cy, S * (.12 + pulse * .04), 0, Math.PI * 2); actx.stroke();
+      actx.globalAlpha = 1; break;
+    }
+    case 'ponder': { // 思绪漩涡：三条旋臂向中心沉落卷入
+      actx.globalAlpha = .8 * energy;
+      for (let arm = 0; arm < 3; arm++) {
+        actx.strokeStyle = pal[arm]; actx.lineWidth = 2;
+        actx.beginPath();
+        for (let i = 0; i <= 46; i++) {
+          const p = i / 46;
+          const ang = arm * Math.PI * 2 / 3 + p * Math.PI * 3.2 + t * .7;
+          const r = S * .40 * (1 - p) + S * .02;
+          const x = cx + Math.cos(ang) * r, y = cy + Math.sin(ang) * r + p * S * .04;
+          i ? actx.lineTo(x, y) : actx.moveTo(x, y);
+        }
+        actx.stroke();
+      }
+      glowDot(actx, cx, cy, S * .022, pal[2], .9 * energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'query': { // 聚锋问澜：五线自底部聚成一束上指，锋点荡出问询涟漪
+      const tipY = cy - S * .08 + Math.sin(t * 2.2) * S * .025;
+      for (let i = 0; i < 5; i++) {
+        const bx = cx + (i - 2) * S * .11;
+        const gr = actx.createLinearGradient(bx, cy + S * .34, cx, tipY);
+        gr.addColorStop(0, pal[i % 3] + '00'); gr.addColorStop(1, pal[i % 3]);
+        actx.strokeStyle = gr; actx.lineWidth = S * .012; actx.globalAlpha = .9 * energy;
+        actx.beginPath(); actx.moveTo(bx + Math.sin(t * 1.8 + i) * S * .02, cy + S * .34);
+        actx.quadraticCurveTo(bx * .5 + cx * .5, cy + S * .12, cx + Math.sin(t * 2.2 + i * .7) * S * .012, tipY);
+        actx.stroke();
+      }
+      for (let k = 0; k < 3; k++) {
+        const ph = ((t * .5 + k / 3) % 1);
+        actx.globalAlpha = (1 - ph) * .6 * energy;
+        actx.strokeStyle = pal[2]; actx.lineWidth = 1.8;
+        actx.beginPath(); actx.arc(cx, tipY, S * .05 + ph * S * .3, 0, Math.PI * 2); actx.stroke();
+      }
+      glowDot(actx, cx, tipY, S * .014, pal[1], energy);
+      actx.globalAlpha = 1; break;
+    }
+    case 'pray': { // 圣光升腾：中央光柱 + 两侧环抱弧光 + 上升光尘
+      const pulse = .5 + Math.sin(t * 1.6) * .5;
+      const gr = actx.createLinearGradient(cx, cy + S * .42, cx, cy - S * .44);
+      gr.addColorStop(0, pal[0] + '00'); gr.addColorStop(.55, pal[0]); gr.addColorStop(1, pal[2]);
+      actx.globalAlpha = (.35 + pulse * .35) * energy;
+      actx.strokeStyle = gr; actx.lineWidth = S * .07; actx.lineCap = 'round';
+      actx.beginPath(); actx.moveTo(cx, cy + S * .40); actx.lineTo(cx, cy - S * .40); actx.stroke();
+      actx.globalAlpha = .7 * energy; actx.lineWidth = 1.6; actx.strokeStyle = pal[1];
+      for (let k = 0; k < 2; k++) {
+        const dir = k ? 1 : -1;
+        actx.beginPath();
+        actx.arc(cx + dir * S * .18, cy, S * .24, -Math.PI / 2 - dir * 1.1, -Math.PI / 2 + dir * 1.1, dir < 0);
+        actx.stroke();
+      }
+      for (let i = 0; i < 14; i++) {
+        const ph = ((t * .18 + i / 14) % 1);
+        const x = cx + Math.sin(i * 12.9 + t) * S * .22;
+        glowDot(actx, x, cy + S * .42 - ph * S * .8, S * .007, pal[2], (1 - ph) * .8 * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    case 'refuse': { // 禁行叉印：警示圆环 + 对角叉线闪烁
+      const flick = .55 + Math.sin(t * 6) * .45;
+      actx.globalAlpha = .85 * energy;
+      actx.strokeStyle = pal[0]; actx.lineWidth = S * .022;
+      actx.beginPath(); actx.arc(cx, cy, S * .30, 0, Math.PI * 2); actx.stroke();
+      actx.save();
+      actx.shadowColor = pal[1]; actx.shadowBlur = S * .02 * flick;
+      actx.strokeStyle = pal[1]; actx.lineWidth = S * .030; actx.lineCap = 'round';
+      const rr = S * .21;
+      actx.beginPath();
+      actx.moveTo(cx - rr, cy - rr); actx.lineTo(cx + rr, cy + rr);
+      actx.moveTo(cx + rr, cy - rr); actx.lineTo(cx - rr, cy + rr);
+      actx.stroke();
+      actx.restore();
+      for (let i = 0; i < 8; i++) {
+        const ang = i / 8 * Math.PI * 2 + t * .6;
+        glowDot(actx, cx + Math.cos(ang) * S * .38, cy + Math.sin(ang) * S * .38, S * .006, pal[2], (.4 + flick * .5) * energy);
+      }
+      actx.globalAlpha = 1; break;
+    }
+    default: { // 待机纹样：缓慢呼吸灰环
+      for (let k = 0; k < 3; k++) {
+        const r = S * (0.18 + k * 0.12) + Math.sin(t * .8 + k) * S * .012;
+        actx.globalAlpha = .3; actx.strokeStyle = '#94a3b8'; actx.lineWidth = 1.4;
+        actx.beginPath(); actx.arc(cx, cy, r, 0, Math.PI * 2); actx.stroke();
+      }
+      actx.globalAlpha = 1;
+    }
+  }
+  actx.globalAlpha = 1;
+}
+
+/* ================= 主渲染循环 ================= */
+/* 高 DPI 手机（iPhone 15/16 Pro @3x）限制到 2x，大幅降低逐帧绘制开销 */
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+function fitCanvas(c, w, h) { if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } }
+
+function renderLoop() {
+  if (!running) return;
+  requestAnimationFrame(renderLoop);
+  const now = performance.now();
+
+  currentRGB = currentRGB.map((c, i) => c + (targetRGB[i] - c) * 0.06);
+  const [r, g, b] = currentRGB.map(Math.round);
+  const accent = `rgb(${r},${g},${b})`;
+
+  /* ---- 视频叠加层 ---- */
+  const rect = overlay.getBoundingClientRect();
+  fitCanvas(overlay, Math.round(rect.width * DPR), Math.round(rect.height * DPR));
+  const W = overlay.width, H = overlay.height;
+  octx.clearRect(0, 0, W, H);
+
+  const amb = octx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * .75);
+  amb.addColorStop(0, `rgba(${r},${g},${b},${0.10 + confidence * 0.10})`);
+  amb.addColorStop(1, 'rgba(0,0,0,0)');
+  octx.fillStyle = amb;
+  octx.fillRect(0, 0, W, H);
+
+  if (landmarks) {
+    const tipIds = [4, 8, 12, 16, 20];
+    tipIds.forEach((id, i) => {
+      const p = landmarks[id];
+      const rate = 1 + Math.round(confidence * 2);
+      for (let k = 0; k < rate; k++) {
+        particles.push({
+          x: p.x * W, y: p.y * H,
+          vx: (Math.random() - .5) * 1.6, vy: (Math.random() - .5) * 1.6 - .5,
+          life: 1, decay: .012 + Math.random() * .012,
+          size: (2 + Math.random() * 3) * DPR,
+          color: EMOTIONS[currentKey] ? EMOTIONS[currentKey].colors[i % 3] : accent,
+          gem: Math.random() < .3, ph1: rnd(0, 6.28), ph2: rnd(0, 6.28)
+        });
+      }
+    });
+  }
+  if (particles.length > 420) particles.splice(0, particles.length - 420);
+  particles = particles.filter(p => p.life > 0);
+  let gemBudget = 90;
+  const nowSec = now / 1000;
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy; p.life -= p.decay;
+    if (p.gem && gemBudget-- > 0) {
+      drawGem(octx, p.x, p.y, p.size * 2.4 * p.life, p.ph1 + nowSec * 1.2, p.ph2 + nowSec * .9, p.color, p.life * .9);
+    } else {
+      octx.globalAlpha = p.life * .85;
+      octx.fillStyle = p.color;
+      octx.beginPath(); octx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2); octx.fill();
+    }
+  });
+  octx.globalAlpha = 1;
+
+  multiHands.forEach(lm => {
+    octx.lineWidth = 2.5 * DPR;
+    octx.strokeStyle = `rgba(${r},${g},${b},.9)`;
+    octx.shadowColor = accent; octx.shadowBlur = 10 * DPR;
+    HAND_CONNECTIONS.forEach(([a, c]) => {
+      octx.beginPath();
+      octx.moveTo(lm[a].x * W, lm[a].y * H);
+      octx.lineTo(lm[c].x * W, lm[c].y * H);
+      octx.stroke();
+    });
+    octx.shadowBlur = 0;
+    lm.forEach((p, i) => {
+      octx.fillStyle = '#ffffff';
+      octx.beginPath();
+      octx.arc(p.x * W, p.y * H, (i % 4 === 0 ? 4 : 2.6) * DPR, 0, Math.PI * 2);
+      octx.fill();
+    });
+  });
+
+  /* 面部网格：稀疏采样点铺成光尘面容 */
+  if (faceLandmarks) {
+    octx.fillStyle = `rgba(${r},${g},${b},.5)`;
+    for (let i = 0; i < faceLandmarks.length; i += 3) {
+      const p = faceLandmarks[i];
+      octx.beginPath();
+      octx.arc(p.x * W, p.y * H, 1.3 * DPR, 0, Math.PI * 2);
+      octx.fill();
+    }
+    [61, 291, 13, 14, 105, 334].forEach(id => {           // 嘴角/嘴缝/眉点强调
+      const p = faceLandmarks[id];
+      octx.fillStyle = '#ffffff';
+      octx.beginPath(); octx.arc(p.x * W, p.y * H, 2.4 * DPR, 0, Math.PI * 2); octx.fill();
+    });
+  }
+
+  /* ---- 情绪艺术图谱 ---- */
+  const aRect = aura.getBoundingClientRect();
+  fitCanvas(aura, Math.round(aRect.width * DPR), Math.round(aRect.width * DPR));
+  const S = aura.width;
+  actx.clearRect(0, 0, S, S);
+  actx.fillStyle = '#0f172a';
+  actx.fillRect(0, 0, S, S);
+
+  const t = now / 1000;
+  const energy = 0.3 + confidence * 0.7;
+
+  /* 立体构成层：情绪切换时以专属种子重新构图 */
+  const fragKey = currentKey || '__idle__';
+  if (lastFragKey !== fragKey) { lastFragKey = fragKey; genShards(fragKey); }
+  drawShards(S, t, energy, EMOTIONS[currentKey] ? EMOTIONS[currentKey].colors : null, !currentKey);
+
+  drawPattern(currentKey || '__idle__', S, t, energy);
+
+  confBar.style.width = Math.round(confidence * 100) + '%';
+  confLabel.textContent = currentKey ? `置信度 ${Math.round(confidence * 100)}%` : '置信度 —';
+}
+
+requestAnimationFrame(renderLoop);
+</script>
+</body>
+</html>
